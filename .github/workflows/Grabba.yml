@@ -236,24 +236,36 @@ jobs:
 
           # Add a native Android touch button + native Android dialog.
           # This is deliberately independent of Nova.TouchUI and IMGUI callbacks.
-          $fieldAnchor = '    private float toastUntil;'
+          $fieldAnchorPattern = '(?m)^[ \t]*private\s+float\s+toastUntil\s*;\s*$'
           $fieldBlock = @'
-              private AndroidJavaObject nativeActivity;
-              private AndroidJavaObject nativeOpenButton;
-              private bool nativeUiReady;
-              private float nextNativeUiAttempt;
-              private readonly System.Collections.Concurrent.ConcurrentQueue<Action> nativeActions =
-                  new System.Collections.Concurrent.ConcurrentQueue<Action>();
-          '@
+    private AndroidJavaObject nativeActivity;
+    private AndroidJavaObject nativeOpenButton;
+    private bool nativeUiReady;
+    private float nextNativeUiAttempt;
+    private readonly System.Collections.Concurrent.ConcurrentQueue<Action> nativeActions =
+        new System.Collections.Concurrent.ConcurrentQueue<Action>();
+'@
 
           if (-not $text.Contains('nativeOpenButton')) {
-            if (-not $text.Contains($fieldAnchor)) {
-              throw "Could not locate toastUntil field."
+            if (-not [regex]::IsMatch($text, $fieldAnchorPattern)) {
+              throw "Could not locate AccountGrabba toastUntil field."
             }
-            $text = $text.Replace(
-              $fieldAnchor,
-              $fieldAnchor + [Environment]::NewLine + $fieldBlock.TrimEnd()
+
+            $text = [regex]::Replace(
+              $text,
+              $fieldAnchorPattern,
+              {
+                param($m)
+                $m.Value.TrimEnd() +
+                [Environment]::NewLine +
+                $fieldBlock.TrimEnd()
+              },
+              1
             )
+          }
+
+          if (-not $text.Contains('private AndroidJavaObject nativeOpenButton;')) {
+            throw "Native Android UI fields were not inserted."
           }
 
           $awakeOld = @'
