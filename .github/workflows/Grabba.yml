@@ -4,10 +4,8 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - 'AccountGrabba/**'
-      - '.github/workflows/AccountGrabba-Android.yml'
-      - 'Directory.Build.props'
-      - 'tools/get-build-files.ps1'
+      - '.github/workflows/Grabba.yml'
+      - '.github/workflows/AccountGrabba-Android-Project.zip'
 
 permissions:
   contents: read
@@ -18,7 +16,7 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      - name: Checkout Hydraplus
+      - name: Checkout repository
         uses: actions/checkout@v5
 
       - name: Set up .NET 10
@@ -26,35 +24,126 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: Extract AccountGrabba Android project
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:GITHUB_WORKSPACE '.github/workflows/AccountGrabba-Android-Project.zip'
+          $extract = Join-Path $env:RUNNER_TEMP 'AccountGrabbaProject'
+
+          if (-not (Test-Path $zip -PathType Leaf)) {
+            throw "AccountGrabba project ZIP was not found: $zip"
+          }
+
+          Remove-Item $extract -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $extract -Force | Out-Null
+
+          Write-Host "Extracting:"
+          Write-Host $zip
+
+          Expand-Archive -Path $zip -DestinationPath $extract -Force
+
+          Write-Host "Extracted project:"
+          Get-ChildItem $extract -Recurse | Select-Object FullName
+
+      - name: Locate AccountGrabba project
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'AccountGrabbaProject'
+
+          $csproj = Get-ChildItem $root -Recurse -Filter 'AccountGrabba.Android.csproj' |
+            Select-Object -First 1
+
+          if (-not $csproj) {
+            throw "AccountGrabba.Android.csproj was not found inside the uploaded ZIP."
+          }
+
+          $projectRoot = $csproj.Directory.FullName
+
+          "ACCOUNTGRABBA_PROJECT_ROOT=$projectRoot" >> $env:GITHUB_ENV
+
+          Write-Host "AccountGrabba project root:"
+          Write-Host $projectRoot
+
+      - name: Locate build helper
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'AccountGrabbaProject'
+
+          $script = Get-ChildItem $root -Recurse -Filter 'get-build-files.ps1' |
+            Select-Object -First 1
+
+          if (-not $script) {
+            throw "tools/get-build-files.ps1 was not found inside the uploaded ZIP."
+          }
+
+          "BUILD_FILES_SCRIPT=$($script.FullName)" >> $env:GITHUB_ENV
+
+          Write-Host "Build helper:"
+          Write-Host $script.FullName
+
       - name: Download FusionCore Android references and Among Us interop
         shell: pwsh
-        run: ./tools/get-build-files.ps1
+        run: |
+          & $env:BUILD_FILES_SCRIPT
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
 
       - name: Build AccountGrabba Android DLL
         shell: pwsh
         run: |
-          dotnet build AccountGrabba/AccountGrabba.Android.csproj -c Release
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet build "$env:ACCOUNTGRABBA_PROJECT_ROOT/AccountGrabba.Android.csproj" -c Release --no-restore
 
-      - name: Verify output
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Locate AccountGrabba.dll
         shell: pwsh
         run: |
-          $dll = Join-Path $env:GITHUB_WORKSPACE 'Others/out/AccountGrabba.dll'
-          if (-not (Test-Path $dll -PathType Leaf)) {
-            throw "AccountGrabba.dll was not produced: $dll"
+          $searchRoot = Join-Path $env:RUNNER_TEMP 'AccountGrabbaProject'
+
+          $dll = Get-ChildItem $searchRoot -Recurse -Filter 'AccountGrabba.dll' |
+            Where-Object { $_.FullName -notmatch '\\obj\\' } |
+            Select-Object -First 1
+
+          if (-not $dll) {
+            throw "AccountGrabba.dll was not produced."
           }
+
+          "ACCOUNTGRABBA_DLL=$($dll.FullName)" >> $env:GITHUB_ENV
+
+          Write-Host "Found AccountGrabba.dll:"
+          Write-Host $dll.FullName
+
+      - name: Verify AccountGrabba.dll
+        shell: pwsh
+        run: |
+          $dll = $env:ACCOUNTGRABBA_DLL
+
+          if (-not (Test-Path $dll -PathType Leaf)) {
+            throw "DLL does not exist: $dll"
+          }
+
           $asm = [Reflection.AssemblyName]::GetAssemblyName($dll)
+
           if ($asm.Name -ne 'AccountGrabba') {
             throw "Unexpected assembly name: $($asm.Name)"
           }
-          Write-Host "Built $dll"
-          Write-Host "Assembly=$($asm.Name) Version=$($asm.Version)"
 
-      - name: Upload AccountGrabba DLL
+          Write-Host "========================================"
+          Write-Host "AccountGrabba Android build succeeded"
+          Write-Host "DLL: $dll"
+          Write-Host "Assembly: $($asm.Name)"
+          Write-Host "Version: $($asm.Version)"
+          Write-Host "========================================"
+
+      - name: Upload AccountGrabba Android DLL
         uses: actions/upload-artifact@v6
         with:
           name: AccountGrabba-Android-ARM64
-          path: Others/out/AccountGrabba.dll
+          path: ${{ env.ACCOUNTGRABBA_DLL }}
           if-no-files-found: error
 
       - name: Upload build metadata
@@ -62,7 +151,6 @@ jobs:
         with:
           name: AccountGrabba-Android-source
           path: |
-            AccountGrabba/AccountGrabba.Android.csproj
-            AccountGrabba/AccountGrabbaPlugin.cs
-            .github/workflows/AccountGrabba-Android.yml
+            .github/workflows/Grabba.yml
+            .github/workflows/AccountGrabba-Android-Project.zip
           if-no-files-found: error
