@@ -13,17 +13,36 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
-      - name: Checkout repository
+      # ============================================================
+      # 1. Checkout the Grabber repository
+      # ============================================================
+      - name: Checkout AccountGrabba project
         uses: actions/checkout@v5
 
+      # ============================================================
+      # 2. Checkout Hydraplus as the Android build infrastructure
+      # ============================================================
+      - name: Checkout Hydraplus build infrastructure
+        uses: actions/checkout@v5
+        with:
+          repository: modern29/Hydraplus
+          path: hydraplus
+          fetch-depth: 1
+
+      # ============================================================
+      # 3. .NET 10
+      # ============================================================
       - name: Set up .NET 10
         uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
 
+      # ============================================================
+      # 4. Extract AccountGrabba project
+      # ============================================================
       - name: Extract AccountGrabba Android project
         shell: pwsh
         run: |
@@ -37,14 +56,16 @@ jobs:
           Remove-Item $extract -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Path $extract -Force | Out-Null
 
-          Write-Host "Extracting:"
-          Write-Host $zip
-
           Expand-Archive -Path $zip -DestinationPath $extract -Force
 
-          Write-Host "Extracted project:"
-          Get-ChildItem $extract -Recurse | Select-Object FullName
+          Write-Host "========== AccountGrabba ZIP =========="
+          Get-ChildItem $extract -Recurse |
+            Select-Object FullName |
+            ForEach-Object { Write-Host $_.FullName }
 
+      # ============================================================
+      # 5. Locate AccountGrabba project
+      # ============================================================
       - name: Locate AccountGrabba project
         shell: pwsh
         run: |
@@ -54,70 +75,217 @@ jobs:
             Select-Object -First 1
 
           if (-not $csproj) {
-            throw "AccountGrabba.Android.csproj was not found inside the uploaded ZIP."
+            throw "AccountGrabba.Android.csproj was not found inside the ZIP."
           }
 
           $projectRoot = $csproj.Directory.FullName
 
+          "ACCOUNTGRABBA_PROJECT=$($csproj.FullName)" >> $env:GITHUB_ENV
           "ACCOUNTGRABBA_PROJECT_ROOT=$projectRoot" >> $env:GITHUB_ENV
 
-          Write-Host "AccountGrabba project root:"
+          Write-Host "AccountGrabba project:"
+          Write-Host $csproj.FullName
+
+          Write-Host "Project root:"
           Write-Host $projectRoot
 
-      - name: Locate build helper
+      # ============================================================
+      # 6. Use Hydraplus's real dependency bootstrap
+      #
+      # This is the missing part from the ZIP.
+      #
+      # Hydraplus downloads:
+      #   - FusionCore BepInEx Android libraries
+      #   - CoreCLR/native Android runtime files
+      #   - Among Us GameLibs Android
+      #   - Unity dependencies
+      #
+      # It also generates the Android interop assemblies.
+      # ============================================================
+      - name: Prepare Hydraplus Android dependencies
+        shell: pwsh
+        working-directory: hydraplus
+        run: |
+          if (-not (Test-Path '.\tools\get-build-files.ps1')) {
+            throw "Hydraplus get-build-files.ps1 is missing."
+          }
+
+          Write-Host "Running Hydraplus Android dependency bootstrap..."
+
+          & .\tools\get-build-files.ps1 -Force
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Hydraplus dependency bootstrap failed with exit code $LASTEXITCODE."
+          }
+
+          Write-Host "Hydraplus dependencies prepared."
+
+      # ============================================================
+      # 7. Verify generated references
+      # ============================================================
+      - name: Verify Android references
+        shell: pwsh
+        run: |
+          $interop = Join-Path $env:GITHUB_WORKSPACE 'hydraplus\Others\refs\interop'
+          $bepinex = Join-Path $env:GITHUB_WORKSPACE 'hydraplus\Others\refs\bepinex'
+
+          if (-not (Test-Path $interop)) {
+            throw "Android interop directory was not generated: $interop"
+          }
+
+          if (-not (Test-Path $bepinex)) {
+            throw "Android BepInEx references were not generated: $bepinex"
+          }
+
+          $assembly = Join-Path $interop 'Assembly-CSharp.dll'
+          $core = Join-Path $bepinex 'BepInEx.Core.dll'
+          $interopRuntime = Join-Path $bepinex 'Il2CppInterop.Runtime.dll'
+
+          if (-not (Test-Path $assembly)) {
+            throw "Assembly-CSharp.dll was not generated."
+          }
+
+          if (-not (Test-Path $core)) {
+            throw "BepInEx.Core.dll was not prepared."
+          }
+
+          if (-not (Test-Path $interopRuntime)) {
+            throw "Il2CppInterop.Runtime.dll was not prepared."
+          }
+
+          Write-Host "========== Android references =========="
+          Write-Host "Assembly-CSharp.dll: OK"
+          Write-Host "BepInEx.Core.dll: OK"
+          Write-Host "Il2CppInterop.Runtime.dll: OK"
+
+          Write-Host ""
+          Write-Host "Interop DLL count:"
+          (Get-ChildItem $interop -Filter '*.dll').Count
+
+          Write-Host ""
+          Write-Host "BepInEx DLL count:"
+          (Get-ChildItem $bepinex -Filter '*.dll').Count
+
+      # ============================================================
+      # 8. Determine the Android dependency directories expected by
+      #    the AccountGrabba project.
+      #
+      # We don't assume a particular ZIP layout.
+      # ============================================================
+      - name: Prepare AccountGrabba dependency paths
+        shell: pwsh
+        run: |
+          $project = $env:ACCOUNTGRABBA_PROJECT_ROOT
+          $sourceInterop = Join-Path $env:GITHUB_WORKSPACE 'hydraplus\Others\refs\interop'
+          $sourceBepInEx = Join-Path $env:GITHUB_WORKSPACE 'hydraplus\Others\refs\bepinex'
+
+          Write-Host "AccountGrabba project root:"
+          Write-Host $project
+
+          Write-Host ""
+          Write-Host "Searching project for Directory.Build.props files..."
+
+          $props = Get-ChildItem $env:RUNNER_TEMP 'AccountGrabbaProject' -Recurse -Filter 'Directory.Build.props' |
+            Select-Object -First 1
+
+          if ($props) {
+            Write-Host "Found Directory.Build.props:"
+            Write-Host $props.FullName
+          }
+          else {
+            Write-Host "No Directory.Build.props found in ZIP."
+          }
+
+          # Create a local Others directory beside the Android project.
+          #
+          # This gives the build a conventional location while the
+          # explicit MSBuild properties below guarantee the references
+          # point at the generated Android assemblies.
+          $others = Join-Path $project 'Others'
+          $interop = Join-Path $others 'refs\interop'
+          $bepinex = Join-Path $others 'refs\bepinex'
+          $out = Join-Path $others 'out'
+
+          New-Item -ItemType Directory -Force $interop | Out-Null
+          New-Item -ItemType Directory -Force $bepinex | Out-Null
+          New-Item -ItemType Directory -Force $out | Out-Null
+
+          Copy-Item "$sourceInterop\*.dll" $interop -Force
+          Copy-Item "$sourceBepInEx\*.dll" $bepinex -Force
+
+          "ACCOUNTGRABBA_INTEROP=$interop" >> $env:GITHUB_ENV
+          "ACCOUNTGRABBA_BEPINEX=$bepinex" >> $env:GITHUB_ENV
+          "ACCOUNTGRABBA_OUT=$out" >> $env:GITHUB_ENV
+
+          Write-Host ""
+          Write-Host "Prepared:"
+          Write-Host $interop
+          Write-Host $bepinex
+          Write-Host $out
+
+      # ============================================================
+      # 9. Build
+      #
+      # Explicit Android reference paths are supplied so the build
+      # does not depend on the missing script from the ZIP.
+      # ============================================================
+      - name: Build AccountGrabba Android DLL
+        shell: pwsh
+        run: |
+          Write-Host "========================================"
+          Write-Host "Building AccountGrabba"
+          Write-Host "========================================"
+
+          dotnet build "$env:ACCOUNTGRABBA_PROJECT" `
+            -c Release `
+            -p:AndroidInteropDir="$env:ACCOUNTGRABBA_INTEROP\" `
+            -p:AndroidBepInExDir="$env:ACCOUNTGRABBA_BEPINEX\" `
+            -p:AndroidOutDir="$env:ACCOUNTGRABBA_OUT\" `
+            -p:ContinuousIntegrationBuild=true
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "AccountGrabba Android build failed."
+          }
+
+      # ============================================================
+      # 10. Locate the actual produced DLL
+      # ============================================================
+      - name: Locate AccountGrabba.dll
         shell: pwsh
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'AccountGrabbaProject'
 
-          $script = Get-ChildItem $root -Recurse -Filter 'get-build-files.ps1' |
-            Select-Object -First 1
+          $candidates = Get-ChildItem $root -Recurse -Filter 'AccountGrabba.dll' |
+            Where-Object {
+              $_.FullName -notmatch '\\obj\\' -and
+              $_.FullName -notmatch '\\ref\\'
+            }
 
-          if (-not $script) {
-            throw "tools/get-build-files.ps1 was not found inside the uploaded ZIP."
-          }
+          if (-not $candidates) {
+            Write-Host "No AccountGrabba.dll found."
 
-          "BUILD_FILES_SCRIPT=$($script.FullName)" >> $env:GITHUB_ENV
+            Write-Host ""
+            Write-Host "DLL files produced:"
+            Get-ChildItem $root -Recurse -Filter '*.dll' |
+              Select-Object FullName |
+              ForEach-Object { Write-Host $_.FullName }
 
-          Write-Host "Build helper:"
-          Write-Host $script.FullName
-
-      - name: Download FusionCore Android references and Among Us interop
-        shell: pwsh
-        run: |
-          & $env:BUILD_FILES_SCRIPT
-
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
-
-      - name: Build AccountGrabba Android DLL
-        shell: pwsh
-        run: |
-          dotnet build "$env:ACCOUNTGRABBA_PROJECT_ROOT/AccountGrabba.Android.csproj" -c Release --no-restore
-
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
-
-      - name: Locate AccountGrabba.dll
-        shell: pwsh
-        run: |
-          $searchRoot = Join-Path $env:RUNNER_TEMP 'AccountGrabbaProject'
-
-          $dll = Get-ChildItem $searchRoot -Recurse -Filter 'AccountGrabba.dll' |
-            Where-Object { $_.FullName -notmatch '\\obj\\' } |
-            Select-Object -First 1
-
-          if (-not $dll) {
             throw "AccountGrabba.dll was not produced."
           }
 
+          $dll = $candidates |
+            Sort-Object FullName |
+            Select-Object -First 1
+
           "ACCOUNTGRABBA_DLL=$($dll.FullName)" >> $env:GITHUB_ENV
 
-          Write-Host "Found AccountGrabba.dll:"
+          Write-Host "AccountGrabba.dll:"
           Write-Host $dll.FullName
 
-      - name: Verify AccountGrabba.dll
+      # ============================================================
+      # 11. Verify assembly identity
+      # ============================================================
+      - name: Verify AccountGrabba assembly
         shell: pwsh
         run: |
           $dll = $env:ACCOUNTGRABBA_DLL
@@ -128,29 +296,67 @@ jobs:
 
           $asm = [Reflection.AssemblyName]::GetAssemblyName($dll)
 
+          Write-Host "========================================"
+          Write-Host "Assembly verification"
+          Write-Host "========================================"
+          Write-Host "Name: $($asm.Name)"
+          Write-Host "Version: $($asm.Version)"
+          Write-Host "Architecture target: managed ARM64-compatible Android build"
+
           if ($asm.Name -ne 'AccountGrabba') {
             throw "Unexpected assembly name: $($asm.Name)"
           }
 
-          Write-Host "========================================"
-          Write-Host "AccountGrabba Android build succeeded"
-          Write-Host "DLL: $dll"
-          Write-Host "Assembly: $($asm.Name)"
-          Write-Host "Version: $($asm.Version)"
+          $size = (Get-Item $dll).Length
+
+          if ($size -le 0) {
+            throw "AccountGrabba.dll is empty."
+          }
+
+          Write-Host "Size: $size bytes"
           Write-Host "========================================"
 
-      - name: Upload AccountGrabba Android DLL
+      # ============================================================
+      # 12. Upload the DLL
+      # ============================================================
+      - name: Upload AccountGrabba Android ARM64 DLL
         uses: actions/upload-artifact@v6
         with:
           name: AccountGrabba-Android-ARM64
           path: ${{ env.ACCOUNTGRABBA_DLL }}
           if-no-files-found: error
 
-      - name: Upload build metadata
+      # ============================================================
+      # 13. Upload build diagnostics/source
+      # ============================================================
+      - name: Upload AccountGrabba project
         uses: actions/upload-artifact@v6
         with:
-          name: AccountGrabba-Android-source
+          name: AccountGrabba-Android-build-files
           path: |
             .github/workflows/Grabba.yml
             .github/workflows/AccountGrabba-Android-Project.zip
           if-no-files-found: error
+
+      # ============================================================
+      # 14. Upload generated reference information if build fails
+      # ============================================================
+      - name: Build summary
+        if: always()
+        shell: pwsh
+        run: |
+          Write-Host ""
+          Write-Host "========================================"
+          Write-Host "ACCOUNTGRABBA ANDROID BUILD SUMMARY"
+          Write-Host "========================================"
+
+          if ($env:ACCOUNTGRABBA_DLL -and
+              (Test-Path $env:ACCOUNTGRABBA_DLL)) {
+            Write-Host "RESULT: DLL PRODUCED"
+            Write-Host "DLL: $env:ACCOUNTGRABBA_DLL"
+          }
+          else {
+            Write-Host "RESULT: DLL NOT PRODUCED"
+          }
+
+          Write-Host "========================================"
