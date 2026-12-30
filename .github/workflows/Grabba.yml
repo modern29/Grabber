@@ -1,0 +1,68 @@
+name: AccountGrabba Android ARM64 DLL
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'AccountGrabba/**'
+      - '.github/workflows/AccountGrabba-Android.yml'
+      - 'Directory.Build.props'
+      - 'tools/get-build-files.ps1'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout Hydraplus
+        uses: actions/checkout@v5
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Download FusionCore Android references and Among Us interop
+        shell: pwsh
+        run: ./tools/get-build-files.ps1
+
+      - name: Build AccountGrabba Android DLL
+        shell: pwsh
+        run: |
+          dotnet build AccountGrabba/AccountGrabba.Android.csproj -c Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Verify output
+        shell: pwsh
+        run: |
+          $dll = Join-Path $env:GITHUB_WORKSPACE 'Others/out/AccountGrabba.dll'
+          if (-not (Test-Path $dll -PathType Leaf)) {
+            throw "AccountGrabba.dll was not produced: $dll"
+          }
+          $asm = [Reflection.AssemblyName]::GetAssemblyName($dll)
+          if ($asm.Name -ne 'AccountGrabba') {
+            throw "Unexpected assembly name: $($asm.Name)"
+          }
+          Write-Host "Built $dll"
+          Write-Host "Assembly=$($asm.Name) Version=$($asm.Version)"
+
+      - name: Upload AccountGrabba DLL
+        uses: actions/upload-artifact@v6
+        with:
+          name: AccountGrabba-Android-ARM64
+          path: Others/out/AccountGrabba.dll
+          if-no-files-found: error
+
+      - name: Upload build metadata
+        uses: actions/upload-artifact@v6
+        with:
+          name: AccountGrabba-Android-source
+          path: |
+            AccountGrabba/AccountGrabba.Android.csproj
+            AccountGrabba/AccountGrabbaPlugin.cs
+            .github/workflows/AccountGrabba-Android.yml
+          if-no-files-found: error
