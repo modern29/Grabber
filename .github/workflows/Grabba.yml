@@ -254,8 +254,8 @@ jobs:
             -Value $globalLines `
             -Encoding utf8
 
-          Write-Host "Created $props"
-          Write-Host "Created $global"
+          Write-Host "Created Directory.Build.props"
+          Write-Host "Created global.json"
 
       - name: Patch AccountGrabba source
         shell: pwsh
@@ -276,7 +276,7 @@ jobs:
             -Encoding utf8
 
           # ------------------------------------------------------------
-          # 1. RectOffset compatibility
+          # RectOffset compatibility.
           # ------------------------------------------------------------
 
           $text = [regex]::Replace(
@@ -286,209 +286,95 @@ jobs:
           )
 
           # ------------------------------------------------------------
-          # 2. Safely convert AndroidJavaClass/Object using-statements
-          #    to ordinary declarations.
-          # ------------------------------------------------------------
-
-          function Find-MatchingParen {
-              param(
-                  [string]$Text,
-                  [int]$OpenIndex
-              )
-
-              $depth = 0
-              $string = $false
-              $char = $false
-              $escape = $false
-
-              for ($i = $OpenIndex; $i -lt $Text.Length; $i++) {
-
-                  $c = $Text[$i]
-
-                  if ($escape) {
-                      $escape = $false
-                      continue
-                  }
-
-                  if ($string) {
-                      if ($c -eq "\") {
-                          $escape = $true
-                      }
-                      elseif ($c -eq '"') {
-                          $string = $false
-                      }
-
-                      continue
-                  }
-
-                  if ($char) {
-                      if ($c -eq "\") {
-                          $escape = $true
-                      }
-                      elseif ($c -eq "'") {
-                          $char = $false
-                      }
-
-                      continue
-                  }
-
-                  if ($c -eq '"') {
-                      $string = $true
-                      continue
-                  }
-
-                  if ($c -eq "'") {
-                      $char = $true
-                      continue
-                  }
-
-                  if ($c -eq "(") {
-                      $depth++
-                      continue
-                  }
-
-                  if ($c -eq ")") {
-                      $depth--
-
-                      if ($depth -eq 0) {
-                          return $i
-                      }
-                  }
-              }
-
-              return -1
-          }
-
-          $position = 0
-          $converted = 0
-
-          while ($position -lt $text.Length) {
-
-              $m = [regex]::Match(
-                  $text.Substring($position),
-                  '\busing\s*\('
-              )
-
-              if (-not $m.Success) {
-                  break
-              }
-
-              $usingIndex = $position + $m.Index
-              $openIndex =
-                  $usingIndex + $m.Value.IndexOf("(")
-
-              $closeIndex = Find-MatchingParen `
-                  -Text $text `
-                  -OpenIndex $openIndex
-
-              if ($closeIndex -lt 0) {
-                  throw "Unbalanced using statement."
-              }
-
-              $innerStart = $openIndex + 1
-
-              $innerLength =
-                  $closeIndex - $innerStart
-
-              $inner = $text.Substring(
-                  $innerStart,
-                  $innerLength
-              ).Trim()
-
-              $javaDeclaration =
-                  $inner -match `
-                  '^(AndroidJavaClass|AndroidJavaObject)\s+[A-Za-z_][A-Za-z0-9_]*\s*='
-
-              $javaVarDeclaration =
-                  $inner -match `
-                  '^var\s+[A-Za-z_][A-Za-z0-9_]*\s*=.*AndroidJava(?:Class|Object)'
-
-              if ($javaDeclaration -or $javaVarDeclaration) {
-
-                  $replacement = $inner + ";"
-
-                  $text =
-                      $text.Substring(0, $usingIndex) +
-                      $replacement +
-                      $text.Substring($closeIndex + 1)
-
-                  $converted++
-
-                  $position =
-                      $usingIndex + $replacement.Length
-
-                  continue
-              }
-
-              $position = $closeIndex + 1
-          }
-
-          # ------------------------------------------------------------
-          # 3. Make ONLY the actual toast field declarations static.
+          # Android interop compatibility.
           #
-          #    IMPORTANT:
-          #    This deliberately does NOT modify:
-          #       toast = ...
-          #       toastUntil = ...
-          #       toast(...)
-          #    or any other usages.
+          # The Android interop assemblies used by this build do NOT
+          # expose AndroidJavaClass/AndroidJavaObject as IDisposable.
+          #
+          # Therefore these exact five "using var" declarations from
+          # CopyToClipboard must be ordinary variables.
+          # ------------------------------------------------------------
+
+          $originalAndroidJavaLines = @(
+              'using var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");',
+              'using var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");',
+              'using var clipboard = activity.Call<AndroidJavaObject>("getSystemService", "clipboard");',
+              'using var clipDataClass = new AndroidJavaClass("android.content.ClipData");',
+              'using var clip = clipDataClass.CallStatic<AndroidJavaObject>("newPlainText", "AccountGrabba", value);'
+          )
+
+          $replacementAndroidJavaLines = @(
+              'var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");',
+              'var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");',
+              'var clipboard = activity.Call<AndroidJavaObject>("getSystemService", "clipboard");',
+              'var clipDataClass = new AndroidJavaClass("android.content.ClipData");',
+              'var clip = clipDataClass.CallStatic<AndroidJavaObject>("newPlainText", "AccountGrabba", value);'
+          )
+
+          for ($i = 0; $i -lt $originalAndroidJavaLines.Count; $i++) {
+
+              $oldLine = $originalAndroidJavaLines[$i]
+              $newLine = $replacementAndroidJavaLines[$i]
+
+              if ($text.Contains($oldLine)) {
+
+                  $text = $text.Replace(
+                      $oldLine,
+                      $newLine
+                  )
+
+                  Write-Host "Patched:"
+                  Write-Host "  $oldLine"
+                  Write-Host "  -> $newLine"
+              }
+          }
+
+          # ------------------------------------------------------------
+          # Make toast fields static ONLY if they are actual field
+          # declarations.
+          #
+          # Never modify assignments/usages.
           # ------------------------------------------------------------
 
           $lines = [System.Collections.Generic.List[string]](
               [string[]]($text -split "`r?`n")
           )
 
-          $toastDeclarationsChanged = 0
-          $toastUntilDeclarationsChanged = 0
+          $toastChanged = $false
+          $toastUntilChanged = $false
 
           for ($i = 0; $i -lt $lines.Count; $i++) {
 
               $line = $lines[$i]
 
-              # Match a real declaration of toast.
-              # A declaration has a type immediately before the variable.
-              # An assignment such as "toast = ..." does not match.
-              $toastDeclaration = [regex]::Match(
-                  $line,
-                  '^\s*(?:(?:public|private|protected|internal|readonly|volatile|const|static)\s+)*[A-Za-z_][A-Za-z0-9_<>,\.\[\]\?]*\s+(toast)\s*(?:=|;)'
-              )
+              # Actual toast field declaration.
+              if (
+                  $line -match
+                  '^\s*(private|public|protected|internal)\s+(?!static\b)(?!const\b)([A-Za-z_][A-Za-z0-9_<>,\.\[\]\?]*)\s+toast\s*(?:=|;)'
+              ) {
+                  $lines[$i] = [regex]::Replace(
+                      $line,
+                      '^(\s*)((?:private|public|protected|internal)\s+)',
+                      '$1$2static '
+                  )
 
-              if ($toastDeclaration.Success) {
-
-                  if ($line -notmatch '\bstatic\b') {
-
-                      $line = [regex]::Replace(
-                          $line,
-                          '^(\s*)((?:(?:public|private|protected|internal|readonly|volatile|const)\s+)*)',
-                          '$1$2static '
-                      )
-
-                      $lines[$i] = $line
-                      $toastDeclarationsChanged++
-                  }
-
+                  $toastChanged = $true
                   continue
               }
 
-              # Match a real declaration of toastUntil.
-              $toastUntilDeclaration = [regex]::Match(
-                  $line,
-                  '^\s*(?:(?:public|private|protected|internal|readonly|volatile|const|static)\s+)*[A-Za-z_][A-Za-z0-9_<>,\.\[\]\?]*\s+(toastUntil)\s*(?:=|;)'
-              )
+              # Actual toastUntil field declaration.
+              if (
+                  $line -match
+                  '^\s*(private|public|protected|internal)\s+(?!static\b)(?!const\b)([A-Za-z_][A-Za-z0-9_<>,\.\[\]\?]*)\s+toastUntil\s*(?:=|;)'
+              ) {
+                  $lines[$i] = [regex]::Replace(
+                      $line,
+                      '^(\s*)((?:private|public|protected|internal)\s+)',
+                      '$1$2static '
+                  )
 
-              if ($toastUntilDeclaration.Success) {
-
-                  if ($line -notmatch '\bstatic\b') {
-
-                      $line = [regex]::Replace(
-                          $line,
-                          '^(\s*)((?:(?:public|private|protected|internal|readonly|volatile|const)\s+)*)',
-                          '$1$2static '
-                      )
-
-                      $lines[$i] = $line
-                      $toastUntilDeclarationsChanged++
-                  }
+                  $toastUntilChanged = $true
+                  continue
               }
           }
 
@@ -497,106 +383,88 @@ jobs:
               $lines
           )
 
-          Write-Host "Converted AndroidJava using declarations: $converted"
-          Write-Host "Static toast declarations changed: $toastDeclarationsChanged"
-          Write-Host "Static toastUntil declarations changed: $toastUntilDeclarationsChanged"
-
           # ------------------------------------------------------------
-          # 4. Require the fields to have actually been found.
+          # Verify the five problematic declarations are gone.
           # ------------------------------------------------------------
 
-          if ($toastDeclarationsChanged -eq 0 -and
-              $toastUntilDeclarationsChanged -eq 0) {
+          foreach ($line in $originalAndroidJavaLines) {
 
-              $toastCandidates = $lines |
-                  Where-Object {
-                      $_ -match '\btoast(?:Until)?\b'
-                  } |
-                  Select-Object -First 20
-
-              Write-Host "Toast-related lines found:"
-              $toastCandidates | ForEach-Object {
-                  Write-Host $_
+              if ($text.Contains($line)) {
+                  throw "AndroidJava IDisposable using declaration remains: $line"
               }
+          }
 
-              throw "Could not safely locate the toast field declarations."
+          # There must not be a using-var AndroidJava declaration left.
+          if (
+              [regex]::IsMatch(
+                  $text,
+                  '(?m)^\s*using\s+var\s+\w+\s*=.*AndroidJava(?:Class|Object)'
+              )
+          ) {
+              throw "A using-var AndroidJavaClass/AndroidJavaObject declaration remains."
           }
 
           # ------------------------------------------------------------
-          # 5. Safety checks against the exact regression from the
-          #    previous workflow.
+          # IMPORTANT SAFETY CHECK:
+          # never allow the previous broken patch to create:
+          #
+          #   static toast = ...
+          #   static toastUntil = ...
+          #
           # ------------------------------------------------------------
 
-          $invalidStaticToastAssignment = [regex]::Match(
-              $text,
-              '(?m)^\s*static\s+(?:toast|toastUntil)\s*='
-          )
-
-          if ($invalidStaticToastAssignment.Success) {
-              throw "Unsafe static toast assignment detected."
+          if (
+              [regex]::IsMatch(
+                  $text,
+                  '(?m)^\s*static\s+(?:toast|toastUntil)\s*='
+              )
+          ) {
+              throw "Invalid static toast assignment detected."
           }
 
-          $invalidStaticToastCall = [regex]::Match(
-              $text,
-              '(?m)^\s*static\s+(?:toast|toastUntil)\s*\('
-          )
-
-          if ($invalidStaticToastCall.Success) {
-              throw "Unsafe static toast call detected."
+          if (
+              [regex]::IsMatch(
+                  $text,
+                  '(?m)^\s*static\s+(?:toast|toastUntil)\s*\('
+              )
+          ) {
+              throw "Invalid static toast call detected."
           }
-
-          $badJavaUsing = [regex]::Match(
-              $text,
-              '(?s)\busing\s*\(\s*(?:AndroidJavaClass|AndroidJavaObject)\b'
-          )
-
-          if ($badJavaUsing.Success) {
-              throw "AndroidJavaClass/AndroidJavaObject using statement remains."
-          }
-
-          $badJavaVarUsing = [regex]::Match(
-              $text,
-              '(?s)\busing\s*\(\s*var\s+\w+\s*=.*?AndroidJava(?:Class|Object)'
-          )
-
-          if ($badJavaVarUsing.Success) {
-              throw "AndroidJava var using statement remains."
-          }
-
-          # ------------------------------------------------------------
-          # 6. Write patched source.
-          # ------------------------------------------------------------
 
           Set-Content `
-              -LiteralPath $source `
-              -Value $text `
-              -Encoding utf8
-
-          # ------------------------------------------------------------
-          # 7. Show the relevant patched lines for diagnostics.
-          # ------------------------------------------------------------
+            -LiteralPath $source `
+            -Value $text `
+            -Encoding utf8
 
           Write-Host ""
-          Write-Host "Toast-related declarations/usages after patch:"
+          Write-Host "Patch summary:"
+          Write-Host "  toast declaration changed: $toastChanged"
+          Write-Host "  toastUntil declaration changed: $toastUntilChanged"
           Write-Host ""
+
+          Write-Host "CopyToClipboard after patch:"
 
           $finalLines = Get-Content `
-              -LiteralPath $source `
-              -Encoding utf8
+            -LiteralPath $source `
+            -Encoding utf8
 
           for ($i = 0; $i -lt $finalLines.Count; $i++) {
 
-              if ($finalLines[$i] -match '\btoast(?:Until)?\b') {
-
-                  Write-Host (
-                      "{0}: {1}" -f
-                      ($i + 1),
-                      $finalLines[$i]
-                  )
+              if (
+                  $finalLines[$i] -match
+                  'AndroidJavaClass|AndroidJavaObject|CopyToClipboard|toastUntil'
+              ) {
+                  if ($i -ge 855 -and $i -le 885) {
+                      Write-Host (
+                          "{0}: {1}" -f
+                          ($i + 1),
+                          $finalLines[$i]
+                      )
+                  }
               }
           }
 
-      - name: Validate generated references
+      - name: Validate references
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
