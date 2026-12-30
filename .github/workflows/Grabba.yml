@@ -38,18 +38,30 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
 
-          $zip = Join-Path $env:GITHUB_WORKSPACE ".github\workflows\AccountGrabba-Android-Project.zip"
-          $root = Join-Path $env:RUNNER_TEMP "AccountGrabbaProject"
+          $zip = Join-Path `
+            $env:GITHUB_WORKSPACE `
+            ".github\workflows\AccountGrabba-Android-Project.zip"
+
+          $root = Join-Path `
+            $env:RUNNER_TEMP `
+            "AccountGrabbaProject"
 
           if (-not (Test-Path -LiteralPath $zip)) {
               throw "Project archive not found: $zip"
           }
 
           if (Test-Path -LiteralPath $root) {
-              Remove-Item -LiteralPath $root -Recurse -Force
+              Remove-Item `
+                -LiteralPath $root `
+                -Recurse `
+                -Force
           }
 
-          New-Item -ItemType Directory -Path $root -Force | Out-Null
+          New-Item `
+            -ItemType Directory `
+            -Path $root `
+            -Force |
+            Out-Null
 
           Expand-Archive `
             -LiteralPath $zip `
@@ -73,18 +85,29 @@ jobs:
           Write-Host "Root:    $projectRoot"
 
           "ACCOUNTGRABBA_PROJECT_ROOT=$projectRoot" |
-            Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+            Out-File `
+              $env:GITHUB_ENV `
+              -Encoding utf8 `
+              -Append
 
           "ACCOUNTGRABBA_PROJECT=$($project.FullName)" |
-            Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+            Out-File `
+              $env:GITHUB_ENV `
+              -Encoding utf8 `
+              -Append
 
       - name: Prepare Android references
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          $hydra = Join-Path $env:GITHUB_WORKSPACE "Hydraplus"
-          $helper = Join-Path $hydra "tools\get-build-files.ps1"
+          $hydra = Join-Path `
+            $env:GITHUB_WORKSPACE `
+            "Hydraplus"
+
+          $helper = Join-Path `
+            $hydra `
+            "tools\get-build-files.ps1"
 
           if (-not (Test-Path -LiteralPath $helper)) {
               throw "Hydraplus build helper not found."
@@ -103,8 +126,13 @@ jobs:
               Pop-Location
           }
 
-          $interopSource = Join-Path $hydra "Others\refs\interop"
-          $bepSource = Join-Path $hydra "Others\refs\bepinex"
+          $interopSource = Join-Path `
+            $hydra `
+            "Others\refs\interop"
+
+          $bepSource = Join-Path `
+            $hydra `
+            "Others\refs\bepinex"
 
           if (-not (Test-Path -LiteralPath $interopSource)) {
               throw "Interop references were not generated."
@@ -114,11 +142,25 @@ jobs:
               throw "BepInEx references were not generated."
           }
 
-          $interopDest = Join-Path $env:ACCOUNTGRABBA_PROJECT_ROOT "refs\interop"
-          $bepDest = Join-Path $env:ACCOUNTGRABBA_PROJECT_ROOT "refs\bepinex"
+          $interopDest = Join-Path `
+            $env:ACCOUNTGRABBA_PROJECT_ROOT `
+            "refs\interop"
 
-          New-Item -ItemType Directory -Path $interopDest -Force | Out-Null
-          New-Item -ItemType Directory -Path $bepDest -Force | Out-Null
+          $bepDest = Join-Path `
+            $env:ACCOUNTGRABBA_PROJECT_ROOT `
+            "refs\bepinex"
+
+          New-Item `
+            -ItemType Directory `
+            -Path $interopDest `
+            -Force |
+            Out-Null
+
+          New-Item `
+            -ItemType Directory `
+            -Path $bepDest `
+            -Force |
+            Out-Null
 
           Copy-Item `
             (Join-Path $interopSource "*") `
@@ -164,8 +206,13 @@ jobs:
 
           $root = $env:ACCOUNTGRABBA_PROJECT_ROOT
 
-          $props = Join-Path $root "Directory.Build.props"
-          $global = Join-Path $root "global.json"
+          $props = Join-Path `
+            $root `
+            "Directory.Build.props"
+
+          $global = Join-Path `
+            $root `
+            "global.json"
 
           $propsLines = @(
             "<Project>",
@@ -228,12 +275,20 @@ jobs:
             -Raw `
             -Encoding utf8
 
-          # Fix RectOffset constructor compatibility.
+          # ------------------------------------------------------------
+          # 1. RectOffset compatibility
+          # ------------------------------------------------------------
+
           $text = [regex]::Replace(
-            $text,
-            'new\s+RectOffset\s*\(\s*([^,\(\)]+)\s*,\s*([^,\(\)]+)\s*,\s*([^,\(\)]+)\s*,\s*([^\(\)]+)\s*\)',
-            'new RectOffset { left = $1, right = $2, top = $3, bottom = $4 }'
+              $text,
+              'new\s+RectOffset\s*\(\s*([^,\(\)]+)\s*,\s*([^,\(\)]+)\s*,\s*([^,\(\)]+)\s*,\s*([^\(\)]+)\s*\)',
+              'new RectOffset { left = $1, right = $2, top = $3, bottom = $4 }'
           )
+
+          # ------------------------------------------------------------
+          # 2. Safely convert AndroidJavaClass/Object using-statements
+          #    to ordinary declarations.
+          # ------------------------------------------------------------
 
           function Find-MatchingParen {
               param(
@@ -247,6 +302,7 @@ jobs:
               $escape = $false
 
               for ($i = $OpenIndex; $i -lt $Text.Length; $i++) {
+
                   $c = $Text[$i]
 
                   if ($escape) {
@@ -261,6 +317,7 @@ jobs:
                       elseif ($c -eq '"') {
                           $string = $false
                       }
+
                       continue
                   }
 
@@ -271,6 +328,7 @@ jobs:
                       elseif ($c -eq "'") {
                           $char = $false
                       }
+
                       continue
                   }
 
@@ -307,8 +365,8 @@ jobs:
           while ($position -lt $text.Length) {
 
               $m = [regex]::Match(
-                $text.Substring($position),
-                '\busing\s*\('
+                  $text.Substring($position),
+                  '\busing\s*\('
               )
 
               if (-not $m.Success) {
@@ -316,44 +374,48 @@ jobs:
               }
 
               $usingIndex = $position + $m.Index
-              $openIndex = $usingIndex + $m.Value.IndexOf("(")
+              $openIndex =
+                  $usingIndex + $m.Value.IndexOf("(")
 
               $closeIndex = Find-MatchingParen `
-                -Text $text `
-                -OpenIndex $openIndex
+                  -Text $text `
+                  -OpenIndex $openIndex
 
               if ($closeIndex -lt 0) {
                   throw "Unbalanced using statement."
               }
 
               $innerStart = $openIndex + 1
-              $innerLength = $closeIndex - $innerStart
+
+              $innerLength =
+                  $closeIndex - $innerStart
 
               $inner = $text.Substring(
-                $innerStart,
-                $innerLength
+                  $innerStart,
+                  $innerLength
               ).Trim()
 
               $javaDeclaration =
-                $inner -match '^(AndroidJavaClass|AndroidJavaObject)\s+[A-Za-z_][A-Za-z0-9_]*\s*='
+                  $inner -match `
+                  '^(AndroidJavaClass|AndroidJavaObject)\s+[A-Za-z_][A-Za-z0-9_]*\s*='
 
               $javaVarDeclaration =
-                $inner -match '^var\s+[A-Za-z_][A-Za-z0-9_]*\s*=.*AndroidJava(?:Class|Object)'
+                  $inner -match `
+                  '^var\s+[A-Za-z_][A-Za-z0-9_]*\s*=.*AndroidJava(?:Class|Object)'
 
               if ($javaDeclaration -or $javaVarDeclaration) {
 
                   $replacement = $inner + ";"
 
                   $text =
-                    $text.Substring(0, $usingIndex) +
-                    $replacement +
-                    $text.Substring($closeIndex + 1)
+                      $text.Substring(0, $usingIndex) +
+                      $replacement +
+                      $text.Substring($closeIndex + 1)
 
                   $converted++
 
                   $position =
-                    $usingIndex +
-                    $replacement.Length
+                      $usingIndex + $replacement.Length
 
                   continue
               }
@@ -361,56 +423,131 @@ jobs:
               $position = $closeIndex + 1
           }
 
-          # Make toast fields static if they are accessed from a
-          # static helper.
+          # ------------------------------------------------------------
+          # 3. Make ONLY the actual toast field declarations static.
+          #
+          #    IMPORTANT:
+          #    This deliberately does NOT modify:
+          #       toast = ...
+          #       toastUntil = ...
+          #       toast(...)
+          #    or any other usages.
+          # ------------------------------------------------------------
+
           $lines = [System.Collections.Generic.List[string]](
-            [string[]]($text -split "`r?`n")
+              [string[]]($text -split "`r?`n")
           )
+
+          $toastDeclarationsChanged = 0
+          $toastUntilDeclarationsChanged = 0
 
           for ($i = 0; $i -lt $lines.Count; $i++) {
 
               $line = $lines[$i]
 
-              if (
-                $line -match '\btoastUntil\b' -and
-                $line -notmatch '\bstatic\b' -and
-                $line -match ';'
-              ) {
-                  $lines[$i] = [regex]::Replace(
-                    $line,
-                    '^(\s*)',
-                    '$1static '
-                  )
+              # Match a real declaration of toast.
+              # A declaration has a type immediately before the variable.
+              # An assignment such as "toast = ..." does not match.
+              $toastDeclaration = [regex]::Match(
+                  $line,
+                  '^\s*(?:(?:public|private|protected|internal|readonly|volatile|const|static)\s+)*[A-Za-z_][A-Za-z0-9_<>,\.\[\]\?]*\s+(toast)\s*(?:=|;)'
+              )
+
+              if ($toastDeclaration.Success) {
+
+                  if ($line -notmatch '\bstatic\b') {
+
+                      $line = [regex]::Replace(
+                          $line,
+                          '^(\s*)((?:(?:public|private|protected|internal|readonly|volatile|const)\s+)*)',
+                          '$1$2static '
+                      )
+
+                      $lines[$i] = $line
+                      $toastDeclarationsChanged++
+                  }
+
+                  continue
               }
 
-              if (
-                $line -match '\btoast\b' -and
-                $line -notmatch '\bstatic\b' -and
-                $line -match ';'
-              ) {
-                  $lines[$i] = [regex]::Replace(
-                    $line,
-                    '^(\s*)',
-                    '$1static '
-                  )
+              # Match a real declaration of toastUntil.
+              $toastUntilDeclaration = [regex]::Match(
+                  $line,
+                  '^\s*(?:(?:public|private|protected|internal|readonly|volatile|const|static)\s+)*[A-Za-z_][A-Za-z0-9_<>,\.\[\]\?]*\s+(toastUntil)\s*(?:=|;)'
+              )
+
+              if ($toastUntilDeclaration.Success) {
+
+                  if ($line -notmatch '\bstatic\b') {
+
+                      $line = [regex]::Replace(
+                          $line,
+                          '^(\s*)((?:(?:public|private|protected|internal|readonly|volatile|const)\s+)*)',
+                          '$1$2static '
+                      )
+
+                      $lines[$i] = $line
+                      $toastUntilDeclarationsChanged++
+                  }
               }
           }
 
           $text = [string]::Join(
-            [Environment]::NewLine,
-            $lines
+              [Environment]::NewLine,
+              $lines
           )
 
-          Set-Content `
-            -LiteralPath $source `
-            -Value $text `
-            -Encoding utf8
+          Write-Host "Converted AndroidJava using declarations: $converted"
+          Write-Host "Static toast declarations changed: $toastDeclarationsChanged"
+          Write-Host "Static toastUntil declarations changed: $toastUntilDeclarationsChanged"
 
-          Write-Host "Converted Android Java using declarations: $converted"
+          # ------------------------------------------------------------
+          # 4. Require the fields to have actually been found.
+          # ------------------------------------------------------------
+
+          if ($toastDeclarationsChanged -eq 0 -and
+              $toastUntilDeclarationsChanged -eq 0) {
+
+              $toastCandidates = $lines |
+                  Where-Object {
+                      $_ -match '\btoast(?:Until)?\b'
+                  } |
+                  Select-Object -First 20
+
+              Write-Host "Toast-related lines found:"
+              $toastCandidates | ForEach-Object {
+                  Write-Host $_
+              }
+
+              throw "Could not safely locate the toast field declarations."
+          }
+
+          # ------------------------------------------------------------
+          # 5. Safety checks against the exact regression from the
+          #    previous workflow.
+          # ------------------------------------------------------------
+
+          $invalidStaticToastAssignment = [regex]::Match(
+              $text,
+              '(?m)^\s*static\s+(?:toast|toastUntil)\s*='
+          )
+
+          if ($invalidStaticToastAssignment.Success) {
+              throw "Unsafe static toast assignment detected."
+          }
+
+          $invalidStaticToastCall = [regex]::Match(
+              $text,
+              '(?m)^\s*static\s+(?:toast|toastUntil)\s*\('
+          )
+
+          if ($invalidStaticToastCall.Success) {
+              throw "Unsafe static toast call detected."
+          }
 
           $badJavaUsing = [regex]::Match(
-            $text,
-            '(?s)\busing\s*\(\s*(?:AndroidJavaClass|AndroidJavaObject)\b'
+              $text,
+              '(?s)\busing\s*\(\s*(?:AndroidJavaClass|AndroidJavaObject)\b'
           )
 
           if ($badJavaUsing.Success) {
@@ -418,12 +555,61 @@ jobs:
           }
 
           $badJavaVarUsing = [regex]::Match(
-            $text,
-            '(?s)\busing\s*\(\s*var\s+\w+\s*=.*?AndroidJava(?:Class|Object)'
+              $text,
+              '(?s)\busing\s*\(\s*var\s+\w+\s*=.*?AndroidJava(?:Class|Object)'
           )
 
           if ($badJavaVarUsing.Success) {
               throw "AndroidJava var using statement remains."
+          }
+
+          # ------------------------------------------------------------
+          # 6. Write patched source.
+          # ------------------------------------------------------------
+
+          Set-Content `
+              -LiteralPath $source `
+              -Value $text `
+              -Encoding utf8
+
+          # ------------------------------------------------------------
+          # 7. Show the relevant patched lines for diagnostics.
+          # ------------------------------------------------------------
+
+          Write-Host ""
+          Write-Host "Toast-related declarations/usages after patch:"
+          Write-Host ""
+
+          $finalLines = Get-Content `
+              -LiteralPath $source `
+              -Encoding utf8
+
+          for ($i = 0; $i -lt $finalLines.Count; $i++) {
+
+              if ($finalLines[$i] -match '\btoast(?:Until)?\b') {
+
+                  Write-Host (
+                      "{0}: {1}" -f
+                      ($i + 1),
+                      $finalLines[$i]
+                  )
+              }
+          }
+
+      - name: Validate generated references
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          dotnet msbuild `
+            $env:ACCOUNTGRABBA_PROJECT `
+            /t:Restore `
+            /getProperty:TargetFramework `
+            /getItem:Reference `
+            /nologo
+
+          if ($LASTEXITCODE -ne 0) {
+              throw "MSBuild reference validation failed."
           }
 
       - name: Restore
@@ -484,7 +670,10 @@ jobs:
           Write-Host "Size: $($dll.Length) bytes"
 
           "ACCOUNTGRABBA_DLL=$($dll.FullName)" |
-            Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+            Out-File `
+              $env:GITHUB_ENV `
+              -Encoding utf8 `
+              -Append
 
           $hash = Get-FileHash `
             -LiteralPath $dll.FullName `
