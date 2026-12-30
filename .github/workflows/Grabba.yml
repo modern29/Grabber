@@ -4,286 +4,223 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - '.github/workflows/Grabba.yml'
-      - '.github/workflows/AccountGrabba-Android-Project.zip'
+      - ".github/workflows/Grabba.yml"
+      - ".github/workflows/AccountGrabba-Android-Project.zip"
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: Build AccountGrabba Android DLL
     runs-on: windows-latest
     timeout-minutes: 60
 
     steps:
-      - name: Checkout repository
+
+      - name: Checkout Grabber
         uses: actions/checkout@v5
 
-      - name: Checkout Hydraplus Android build infrastructure
+      - name: Checkout Hydraplus
         uses: actions/checkout@v5
         with:
           repository: modern29/Hydraplus
           path: Hydraplus
           fetch-depth: 1
 
-      - name: Setup .NET 10
+      - name: Setup .NET
         uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: "10.0.x"
 
-      - name: Locate and extract AccountGrabba project
+      - name: Extract AccountGrabba project
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
+          $ErrorActionPreference = "Stop"
 
-          Write-Host "========================================"
-          Write-Host "Locating AccountGrabba project archive"
-          Write-Host "========================================"
-
-          $zip = Join-Path $env:GITHUB_WORKSPACE '.github\workflows\AccountGrabba-Android-Project.zip'
+          $zip = Join-Path $env:GITHUB_WORKSPACE ".github\workflows\AccountGrabba-Android-Project.zip"
+          $root = Join-Path $env:RUNNER_TEMP "AccountGrabbaProject"
 
           if (-not (Test-Path -LiteralPath $zip)) {
-            throw "AccountGrabba project ZIP was not found: $zip"
+              throw "Project archive not found: $zip"
           }
 
-          $extractRoot = Join-Path $env:RUNNER_TEMP 'AccountGrabbaProject'
-
-          if (Test-Path -LiteralPath $extractRoot) {
-            Remove-Item -LiteralPath $extractRoot -Recurse -Force
+          if (Test-Path -LiteralPath $root) {
+              Remove-Item -LiteralPath $root -Recurse -Force
           }
 
-          New-Item -ItemType Directory -Path $extractRoot -Force | Out-Null
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
 
           Expand-Archive `
             -LiteralPath $zip `
-            -DestinationPath $extractRoot `
+            -DestinationPath $root `
             -Force
 
           $project = Get-ChildItem `
-            -Path $extractRoot `
+            -Path $root `
             -Recurse `
-            -Filter '*.csproj' `
+            -Filter "AccountGrabba.Android.csproj" `
             -File |
-            Where-Object { $_.Name -eq 'AccountGrabba.Android.csproj' } |
             Select-Object -First 1
 
           if (-not $project) {
-            throw "AccountGrabba.Android.csproj was not found inside the project archive."
+              throw "AccountGrabba.Android.csproj was not found."
           }
 
           $projectRoot = $project.Directory.FullName
 
-          Write-Host "Project:"
-          Write-Host $project.FullName
+          Write-Host "Project: $($project.FullName)"
+          Write-Host "Root:    $projectRoot"
 
-          Write-Host "Project root:"
-          Write-Host $projectRoot
+          "ACCOUNTGRABBA_PROJECT_ROOT=$projectRoot" |
+            Out-File $env:GITHUB_ENV -Encoding utf8 -Append
 
-          "ACCOUNTGRABBA_PROJECT_ROOT=$projectRoot" | Out-File `
-            -FilePath $env:GITHUB_ENV `
-            -Encoding utf8 `
-            -Append
+          "ACCOUNTGRABBA_PROJECT=$($project.FullName)" |
+            Out-File $env:GITHUB_ENV -Encoding utf8 -Append
 
-          "ACCOUNTGRABBA_PROJECT=$($project.FullName)" | Out-File `
-            -FilePath $env:GITHUB_ENV `
-            -Encoding utf8 `
-            -Append
-
-      - name: Prepare Hydraplus Android references
+      - name: Prepare Android references
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
+          $ErrorActionPreference = "Stop"
 
-          Write-Host "========================================"
-          Write-Host "Preparing Android build references"
-          Write-Host "========================================"
-
-          $hydra = Join-Path $env:GITHUB_WORKSPACE 'Hydraplus'
-          $helper = Join-Path $hydra 'tools\get-build-files.ps1'
+          $hydra = Join-Path $env:GITHUB_WORKSPACE "Hydraplus"
+          $helper = Join-Path $hydra "tools\get-build-files.ps1"
 
           if (-not (Test-Path -LiteralPath $helper)) {
-            throw "Hydraplus build helper was not found: $helper"
+              throw "Hydraplus build helper not found."
           }
 
           Push-Location $hydra
 
           try {
-            & $helper
+              & $helper
 
-            if ($LASTEXITCODE -ne 0) {
-              throw "Hydraplus get-build-files.ps1 failed with exit code $LASTEXITCODE"
-            }
+              if ($LASTEXITCODE -ne 0) {
+                  throw "Hydraplus reference preparation failed."
+              }
           }
           finally {
-            Pop-Location
+              Pop-Location
           }
 
-          $hydraOthers = Join-Path $hydra 'Others'
-          $interopSource = Join-Path $hydraOthers 'refs\interop'
-          $bepInExSource = Join-Path $hydraOthers 'refs\bepinex'
+          $interopSource = Join-Path $hydra "Others\refs\interop"
+          $bepSource = Join-Path $hydra "Others\refs\bepinex"
 
           if (-not (Test-Path -LiteralPath $interopSource)) {
-            throw "Hydraplus interop reference directory was not created: $interopSource"
+              throw "Interop references were not generated."
           }
 
-          if (-not (Test-Path -LiteralPath $bepInExSource)) {
-            throw "Hydraplus BepInEx reference directory was not created: $bepInExSource"
+          if (-not (Test-Path -LiteralPath $bepSource)) {
+              throw "BepInEx references were not generated."
           }
 
-          $projectRoot = $env:ACCOUNTGRABBA_PROJECT_ROOT
-
-          $interopDest = Join-Path $projectRoot 'refs\interop'
-          $bepInExDest = Join-Path $projectRoot 'refs\bepinex'
+          $interopDest = Join-Path $env:ACCOUNTGRABBA_PROJECT_ROOT "refs\interop"
+          $bepDest = Join-Path $env:ACCOUNTGRABBA_PROJECT_ROOT "refs\bepinex"
 
           New-Item -ItemType Directory -Path $interopDest -Force | Out-Null
-          New-Item -ItemType Directory -Path $bepInExDest -Force | Out-Null
+          New-Item -ItemType Directory -Path $bepDest -Force | Out-Null
 
           Copy-Item `
-            -Path (Join-Path $interopSource '*') `
-            -Destination $interopDest `
+            (Join-Path $interopSource "*") `
+            $interopDest `
             -Recurse `
             -Force
 
           Copy-Item `
-            -Path (Join-Path $bepInExSource '*') `
-            -Destination $bepInExDest `
+            (Join-Path $bepSource "*") `
+            $bepDest `
             -Recurse `
             -Force
 
-          $interopCount = @(Get-ChildItem -LiteralPath $interopDest -Filter '*.dll' -File).Count
-          $bepCount = @(Get-ChildItem -LiteralPath $bepInExDest -Filter '*.dll' -File).Count
+          $interopCount = @(
+              Get-ChildItem `
+                -LiteralPath $interopDest `
+                -Filter "*.dll" `
+                -File
+          ).Count
 
-          Write-Host "Interop DLL count: $interopCount"
-          Write-Host "BepInEx DLL count: $bepCount"
+          $bepCount = @(
+              Get-ChildItem `
+                -LiteralPath $bepDest `
+                -Filter "*.dll" `
+                -File
+          ).Count
+
+          Write-Host "Interop DLLs: $interopCount"
+          Write-Host "BepInEx DLLs: $bepCount"
 
           if ($interopCount -eq 0) {
-            throw "No interop DLLs were copied."
+              throw "No interop DLLs found."
           }
 
           if ($bepCount -eq 0) {
-            throw "No BepInEx DLLs were copied."
+              throw "No BepInEx DLLs found."
           }
 
-      - name: Generate local Android build configuration
+      - name: Create build configuration
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-
-          Write-Host "========================================"
-          Write-Host "Generating local MSBuild configuration"
-          Write-Host "========================================"
+          $ErrorActionPreference = "Stop"
 
           $root = $env:ACCOUNTGRABBA_PROJECT_ROOT
 
-          $props = Join-Path $root 'Directory.Build.props'
-          $globalJson = Join-Path $root 'global.json'
+          $props = Join-Path $root "Directory.Build.props"
+          $global = Join-Path $root "global.json"
 
-          @'
-<Project>
-  <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
-    <LangVersion>preview</LangVersion>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <DefineConstants>$(DefineConstants);ANDROID</DefineConstants>
-    <Deterministic>true</Deterministic>
-    <NoWarn>$(NoWarn);CA2255</NoWarn>
+          $propsLines = @(
+            "<Project>",
+            "  <PropertyGroup>",
+            "    <TargetFramework>net10.0</TargetFramework>",
+            "    <LangVersion>preview</LangVersion>",
+            "    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>",
+            "    <DefineConstants>`$(DefineConstants);ANDROID</DefineConstants>",
+            "    <Deterministic>true</Deterministic>",
+            "    <NoWarn>`$(NoWarn);CA2255</NoWarn>",
+            "    <AndroidInteropDir>`$(MSBuildThisFileDirectory)refs\interop\</AndroidInteropDir>",
+            "    <AndroidBepInExDir>`$(MSBuildThisFileDirectory)refs\bepinex\</AndroidBepInExDir>",
+            "  </PropertyGroup>",
+            "  <ItemGroup>",
+            "    <AndroidGameDll Include=`"`$(AndroidInteropDir)*.dll`" Exclude=`"`$(AndroidInteropDir)Il2CppInterop.*.dll;`$(AndroidInteropDir)Sentry*.dll;`$(AndroidInteropDir)io.sentry*.dll`" />",
+            "    <AndroidCoreDll Include=`"`$(AndroidBepInExDir)*.dll`" />",
+            "    <Reference Include=`"@(AndroidGameDll);@(AndroidCoreDll)`" Private=`"false`" />",
+            "  </ItemGroup>",
+            "</Project>"
+          )
 
-    <AndroidInteropDir>
-      $(MSBuildThisFileDirectory)refs\interop\
-    </AndroidInteropDir>
+          Set-Content `
+            -LiteralPath $props `
+            -Value $propsLines `
+            -Encoding utf8
 
-    <AndroidBepInExDir>
-      $(MSBuildThisFileDirectory)refs\bepinex\
-    </AndroidBepInExDir>
-  </PropertyGroup>
+          $globalLines = @(
+            "{",
+            '  "sdk": {',
+            '    "version": "10.0.100",',
+            '    "rollForward": "latestFeature",',
+            '    "allowPrerelease": true',
+            "  }",
+            "}"
+          )
 
-  <ItemGroup>
-    <AndroidGameDll
-      Include="$(AndroidInteropDir)*.dll"
-      Exclude="
-        $(AndroidInteropDir)Il2CppInterop.*.dll;
-        $(AndroidInteropDir)Sentry*.dll;
-        $(AndroidInteropDir)io.sentry*.dll
-      " />
+          Set-Content `
+            -LiteralPath $global `
+            -Value $globalLines `
+            -Encoding utf8
 
-    <AndroidCoreDll Include="$(AndroidBepInExDir)*.dll" />
+          Write-Host "Created $props"
+          Write-Host "Created $global"
 
-    <Reference
-      Include="@(AndroidGameDll);@(AndroidCoreDll)"
-      Private="false" />
-  </ItemGroup>
-</Project>
-'@ | Set-Content -LiteralPath $props -Encoding utf8
-
-          @'
-{
-  "sdk": {
-    "version": "10.0.100",
-    "rollForward": "latestFeature",
-    "allowPrerelease": true
-  }
-}
-'@ | Set-Content -LiteralPath $globalJson -Encoding utf8
-
-          Write-Host "Created:"
-          Write-Host $props
-          Write-Host $globalJson
-
-      - name: Show project and reference diagnostics
+      - name: Patch AccountGrabba source
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
+          $ErrorActionPreference = "Stop"
 
-          Write-Host "========================================"
-          Write-Host "Reference diagnostics"
-          Write-Host "========================================"
-
-          Write-Host "Project:"
-          Write-Host $env:ACCOUNTGRABBA_PROJECT
-
-          Write-Host ""
-          Write-Host "Interop references:"
-          Get-ChildItem `
-            -LiteralPath (Join-Path $env:ACCOUNTGRABBA_PROJECT_ROOT 'refs\interop') `
-            -Filter '*.dll' `
-            -File |
-            Select-Object -ExpandProperty Name |
-            Sort-Object |
-            Select-Object -First 80
-
-          Write-Host ""
-          Write-Host "BepInEx references:"
-          Get-ChildItem `
-            -LiteralPath (Join-Path $env:ACCOUNTGRABBA_PROJECT_ROOT 'refs\bepinex') `
-            -Filter '*.dll' `
-            -File |
-            Select-Object -ExpandProperty Name |
-            Sort-Object |
-            Select-Object -First 80
-
-          Write-Host ""
-          Write-Host "Project file:"
-          Get-Content -LiteralPath $env:ACCOUNTGRABBA_PROJECT
-
-          Write-Host ""
-          Write-Host "Directory.Build.props:"
-          Get-Content `
-            -LiteralPath (Join-Path $env:ACCOUNTGRABBA_PROJECT_ROOT 'Directory.Build.props')
-
-      - name: Patch AccountGrabba Android source
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-
-          Write-Host "========================================"
-          Write-Host "Patching AccountGrabba Android source"
-          Write-Host "========================================"
-
-          $root = $env:ACCOUNTGRABBA_PROJECT_ROOT
-          $source = Join-Path $root 'AccountGrabbaPlugin.cs'
+          $source = Join-Path `
+            $env:ACCOUNTGRABBA_PROJECT_ROOT `
+            "AccountGrabbaPlugin.cs"
 
           if (-not (Test-Path -LiteralPath $source)) {
-            throw "AccountGrabbaPlugin.cs was not found: $source"
+              throw "AccountGrabbaPlugin.cs not found."
           }
 
           $text = Get-Content `
@@ -291,212 +228,172 @@ jobs:
             -Raw `
             -Encoding utf8
 
-          $original = $text
-
-          # ------------------------------------------------------------
-          # Fix Unity RectOffset construction.
-          #
-          # The Android interop references expose RectOffset without the
-          # four-argument constructor used by the original source.
-          # ------------------------------------------------------------
-
-          $rectPattern = 'new\s+RectOffset\s*\(\s*([^,\(\)]+)\s*,\s*([^,\(\)]+)\s*,\s*([^,\(\)]+)\s*,\s*([^\(\)]+)\s*\)'
-
+          # Fix RectOffset constructor compatibility.
           $text = [regex]::Replace(
             $text,
-            $rectPattern,
+            'new\s+RectOffset\s*\(\s*([^,\(\)]+)\s*,\s*([^,\(\)]+)\s*,\s*([^,\(\)]+)\s*,\s*([^\(\)]+)\s*\)',
             'new RectOffset { left = $1, right = $2, top = $3, bottom = $4 }'
           )
 
-          # ------------------------------------------------------------
-          # Convert AndroidJavaClass / AndroidJavaObject using statements
-          # into normal declarations.
-          #
-          # The old regex-based patch was unsafe because Android calls
-          # contain nested parentheses, for example:
-          #
-          # using (var x = activity.Call<AndroidJavaObject>("foo", ...))
-          #
-          # This parser balances parentheses and therefore finds the
-          # actual end of the using declaration.
-          # ------------------------------------------------------------
-
           function Find-MatchingParen {
-            param(
-              [Parameter(Mandatory = $true)]
-              [string] $Text,
+              param(
+                  [string]$Text,
+                  [int]$OpenIndex
+              )
 
-              [Parameter(Mandatory = $true)]
-              [int] $OpenIndex
-            )
+              $depth = 0
+              $string = $false
+              $char = $false
+              $escape = $false
 
-            $depth = 0
-            $inString = $false
-            $inChar = $false
-            $escape = $false
+              for ($i = $OpenIndex; $i -lt $Text.Length; $i++) {
+                  $c = $Text[$i]
 
-            for ($i = $OpenIndex; $i -lt $Text.Length; $i++) {
-              $c = $Text[$i]
+                  if ($escape) {
+                      $escape = $false
+                      continue
+                  }
 
-              if ($escape) {
-                $escape = $false
-                continue
+                  if ($string) {
+                      if ($c -eq "\") {
+                          $escape = $true
+                      }
+                      elseif ($c -eq '"') {
+                          $string = $false
+                      }
+                      continue
+                  }
+
+                  if ($char) {
+                      if ($c -eq "\") {
+                          $escape = $true
+                      }
+                      elseif ($c -eq "'") {
+                          $char = $false
+                      }
+                      continue
+                  }
+
+                  if ($c -eq '"') {
+                      $string = $true
+                      continue
+                  }
+
+                  if ($c -eq "'") {
+                      $char = $true
+                      continue
+                  }
+
+                  if ($c -eq "(") {
+                      $depth++
+                      continue
+                  }
+
+                  if ($c -eq ")") {
+                      $depth--
+
+                      if ($depth -eq 0) {
+                          return $i
+                      }
+                  }
               }
 
-              if ($inString) {
-                if ($c -eq '\') {
-                  $escape = $true
-                  continue
-                }
-
-                if ($c -eq '"') {
-                  $inString = $false
-                }
-
-                continue
-              }
-
-              if ($inChar) {
-                if ($c -eq '\') {
-                  $escape = $true
-                  continue
-                }
-
-                if ($c -eq "'") {
-                  $inChar = $false
-                }
-
-                continue
-              }
-
-              if ($c -eq '"') {
-                $inString = $true
-                continue
-              }
-
-              if ($c -eq "'") {
-                $inChar = $true
-                continue
-              }
-
-              if ($c -eq '(') {
-                $depth++
-                continue
-              }
-
-              if ($c -eq ')') {
-                $depth--
-
-                if ($depth -eq 0) {
-                  return $i
-                }
-              }
-            }
-
-            return -1
+              return -1
           }
 
-          $convertedJavaUsings = 0
-          $searchPosition = 0
+          $position = 0
+          $converted = 0
 
-          while ($searchPosition -lt $text.Length) {
-            $match = [regex]::Match(
-              $text.Substring($searchPosition),
-              '(?m)\busing\s*\('
-            )
+          while ($position -lt $text.Length) {
 
-            if (-not $match.Success) {
-              break
-            }
+              $m = [regex]::Match(
+                $text.Substring($position),
+                '\busing\s*\('
+              )
 
-            $usingIndex = $searchPosition + $match.Index
+              if (-not $m.Success) {
+                  break
+              }
 
-            $openRelative = $match.Value.IndexOf('(')
+              $usingIndex = $position + $m.Index
+              $openIndex = $usingIndex + $m.Value.IndexOf("(")
 
-            if ($openRelative -lt 0) {
-              throw "Internal parser error: could not find opening parenthesis."
-            }
+              $closeIndex = Find-MatchingParen `
+                -Text $text `
+                -OpenIndex $openIndex
 
-            $openIndex = $usingIndex + $openRelative
-            $closeIndex = Find-MatchingParen -Text $text -OpenIndex $openIndex
+              if ($closeIndex -lt 0) {
+                  throw "Unbalanced using statement."
+              }
 
-            if ($closeIndex -lt 0) {
-              throw "Unbalanced using statement near source position $usingIndex."
-            }
+              $innerStart = $openIndex + 1
+              $innerLength = $closeIndex - $innerStart
 
-            $innerStart = $openIndex + 1
-            $innerLength = $closeIndex - $innerStart
+              $inner = $text.Substring(
+                $innerStart,
+                $innerLength
+              ).Trim()
 
-            $inner = $text.Substring($innerStart, $innerLength).Trim()
+              $javaDeclaration =
+                $inner -match '^(AndroidJavaClass|AndroidJavaObject)\s+[A-Za-z_][A-Za-z0-9_]*\s*='
 
-            $isAndroidJavaDeclaration =
-              $inner -match '^(?:AndroidJavaClass|AndroidJavaObject)\s+[A-Za-z_][A-Za-z0-9_]*\s*='
+              $javaVarDeclaration =
+                $inner -match '^var\s+[A-Za-z_][A-Za-z0-9_]*\s*=.*AndroidJava(?:Class|Object)'
 
-            $isAndroidJavaVarDeclaration =
-              $inner -match '^var\s+[A-Za-z_][A-Za-z0-9_]*\s*=.*AndroidJava(?:Class|Object)'
+              if ($javaDeclaration -or $javaVarDeclaration) {
 
-            if ($isAndroidJavaDeclaration -or $isAndroidJavaVarDeclaration) {
-              $replacement = $inner + ';'
+                  $replacement = $inner + ";"
 
-              $text =
-                $text.Substring(0, $usingIndex) +
-                $replacement +
-                $text.Substring($closeIndex + 1)
+                  $text =
+                    $text.Substring(0, $usingIndex) +
+                    $replacement +
+                    $text.Substring($closeIndex + 1)
 
-              $convertedJavaUsings++
+                  $converted++
 
-              $searchPosition = $usingIndex + $replacement.Length
-              continue
-            }
+                  $position =
+                    $usingIndex +
+                    $replacement.Length
 
-            $searchPosition = $closeIndex + 1
+                  continue
+              }
+
+              $position = $closeIndex + 1
           }
 
-          # ------------------------------------------------------------
-          # The original Android helper accesses toast/toastUntil from a
-          # static context. Make the backing fields static.
-          # ------------------------------------------------------------
-
-          $toastPatched = 0
-
+          # Make toast fields static if they are accessed from a
+          # static helper.
           $lines = [System.Collections.Generic.List[string]](
             [string[]]($text -split "`r?`n")
           )
 
           for ($i = 0; $i -lt $lines.Count; $i++) {
-            $line = $lines[$i]
 
-            if (
-              $line -match '\btoastUntil\b' -and
-              $line -match '^\s*(?:(?:public|private|protected|internal)\s+)?(?!static\b).*\btoastUntil\b.*;'
-            ) {
-              if ($line -notmatch '\bstatic\b') {
-                $lines[$i] = [regex]::Replace(
-                  $line,
-                  '^(\s*)((?:(?:public|private|protected|internal)\s+)?)',
-                  '$1$2static '
-                )
+              $line = $lines[$i]
 
-                $toastPatched++
+              if (
+                $line -match '\btoastUntil\b' -and
+                $line -notmatch '\bstatic\b' -and
+                $line -match ';'
+              ) {
+                  $lines[$i] = [regex]::Replace(
+                    $line,
+                    '^(\s*)',
+                    '$1static '
+                  )
               }
 
-              continue
-            }
-
-            if (
-              $line -match '\btoast\b' -and
-              $line -match '^\s*(?:(?:public|private|protected|internal)\s+)?(?!static\b).*\btoast\b.*;'
-            ) {
-              if ($line -notmatch '\bstatic\b') {
-                $lines[$i] = [regex]::Replace(
-                  $line,
-                  '^(\s*)((?:(?:public|private|protected|internal)\s+)?)',
-                  '$1$2static '
-                )
-
-                $toastPatched++
+              if (
+                $line -match '\btoast\b' -and
+                $line -notmatch '\bstatic\b' -and
+                $line -match ';'
+              ) {
+                  $lines[$i] = [regex]::Replace(
+                    $line,
+                    '^(\s*)',
+                    '$1static '
+                  )
               }
-            }
           }
 
           $text = [string]::Join(
@@ -509,152 +406,93 @@ jobs:
             -Value $text `
             -Encoding utf8
 
-          Write-Host "RectOffset patch applied."
-          Write-Host "Android Java using declarations converted: $convertedJavaUsings"
-          Write-Host "toast/toastUntil field declarations patched: $toastPatched"
+          Write-Host "Converted Android Java using declarations: $converted"
 
-          if ($convertedJavaUsings -lt 1) {
-            Write-Host "WARNING: No AndroidJava using declarations were converted."
-          }
-
-          # ------------------------------------------------------------
-          # Hard validation.
-          # ------------------------------------------------------------
-
-          $remainingJavaUsing = [regex]::Match(
+          $badJavaUsing = [regex]::Match(
             $text,
             '(?s)\busing\s*\(\s*(?:AndroidJavaClass|AndroidJavaObject)\b'
           )
 
-          if ($remainingJavaUsing.Success) {
-            throw "A problematic AndroidJavaClass/AndroidJavaObject using statement remains in AccountGrabbaPlugin.cs."
+          if ($badJavaUsing.Success) {
+              throw "AndroidJavaClass/AndroidJavaObject using statement remains."
           }
 
-          $remainingJavaVarUsing = [regex]::Match(
+          $badJavaVarUsing = [regex]::Match(
             $text,
-            '(?s)\busing\s*\(\s*var\s+[A-Za-z_][A-Za-z0-9_]*\s*=.*?AndroidJava(?:Class|Object)'
+            '(?s)\busing\s*\(\s*var\s+\w+\s*=.*?AndroidJava(?:Class|Object)'
           )
 
-          if ($remainingJavaVarUsing.Success) {
-            throw "A problematic AndroidJava var using statement remains in AccountGrabbaPlugin.cs."
+          if ($badJavaVarUsing.Success) {
+              throw "AndroidJava var using statement remains."
           }
 
-          # Verify the source actually changed when a known problematic
-          # construct existed.
-          if ($text -eq $original) {
-            Write-Host "No source changes were necessary."
-          }
-          else {
-            Write-Host "Source patching completed."
-          }
-
-          Write-Host ""
-          Write-Host "Relevant AndroidJava declarations after patch:"
-          Select-String `
-            -LiteralPath $source `
-            -Pattern 'AndroidJavaClass|AndroidJavaObject|toastUntil|toast' |
-            Select-Object -First 80 |
-            ForEach-Object {
-              Write-Host "$($_.LineNumber): $($_.Line)"
-            }
-
-      - name: Restore AccountGrabba
+      - name: Restore
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
+          $ErrorActionPreference = "Stop"
 
-          Write-Host "========================================"
-          Write-Host "Restoring AccountGrabba"
-          Write-Host "========================================"
+          dotnet restore `
+            $env:ACCOUNTGRABBA_PROJECT `
+            --verbosity minimal
 
-          Push-Location $env:ACCOUNTGRABBA_PROJECT_ROOT
-
-          try {
-            dotnet restore `
-              $env:ACCOUNTGRABBA_PROJECT `
-              --verbosity minimal
-
-            if ($LASTEXITCODE -ne 0) {
-              throw "dotnet restore failed with exit code $LASTEXITCODE"
-            }
-          }
-          finally {
-            Pop-Location
+          if ($LASTEXITCODE -ne 0) {
+              throw "dotnet restore failed."
           }
 
-      - name: Build AccountGrabba Android DLL
+      - name: Build
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
+          $ErrorActionPreference = "Stop"
 
-          Write-Host "========================================"
-          Write-Host "Building AccountGrabba Android DLL"
-          Write-Host "========================================"
+          dotnet build `
+            $env:ACCOUNTGRABBA_PROJECT `
+            -c Release `
+            -f net10.0 `
+            --no-restore `
+            --nologo `
+            --verbosity minimal
 
-          Push-Location $env:ACCOUNTGRABBA_PROJECT_ROOT
-
-          try {
-            dotnet build `
-              $env:ACCOUNTGRABBA_PROJECT `
-              -c Release `
-              -f net10.0 `
-              --no-restore `
-              --nologo `
-              --verbosity minimal
-
-            if ($LASTEXITCODE -ne 0) {
-              throw "dotnet build failed with exit code $LASTEXITCODE"
-            }
-          }
-          finally {
-            Pop-Location
+          if ($LASTEXITCODE -ne 0) {
+              throw "AccountGrabba build failed."
           }
 
-      - name: Locate and validate DLL
+      - name: Find DLL
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
+          $ErrorActionPreference = "Stop"
 
-          Write-Host "========================================"
-          Write-Host "Validating AccountGrabba DLL"
-          Write-Host "========================================"
-
-          $root = $env:ACCOUNTGRABBA_PROJECT_ROOT
-
-          $dlls = Get-ChildItem `
-            -Path $root `
+          $dll = Get-ChildItem `
+            -Path $env:ACCOUNTGRABBA_PROJECT_ROOT `
             -Recurse `
-            -Filter 'AccountGrabba.dll' `
+            -Filter "AccountGrabba.dll" `
             -File |
             Where-Object {
-              $_.FullName -notmatch '\\obj\\'
-            }
-
-          if (-not $dlls -or $dlls.Count -eq 0) {
-            throw "AccountGrabba.dll was not produced."
-          }
-
-          $dll = $dlls |
+                $_.FullName -notmatch "\\obj\\"
+            } |
             Sort-Object LastWriteTimeUtc -Descending |
             Select-Object -First 1
 
-          Write-Host "DLL found:"
-          Write-Host $dll.FullName
-
-          Write-Host ""
-          Write-Host "DLL size:"
-          Write-Host $dll.Length
-
-          if ($dll.Length -lt 10000) {
-            throw "AccountGrabba.dll is unexpectedly small: $($dll.Length) bytes"
+          if (-not $dll) {
+              throw "AccountGrabba.dll was not produced."
           }
 
-          "ACCOUNTGRABBA_DLL=$($dll.FullName)" | Out-File `
-            -FilePath $env:GITHUB_ENV `
-            -Encoding utf8 `
-            -Append
+          if ($dll.Length -lt 10000) {
+              throw "AccountGrabba.dll is unexpectedly small."
+          }
 
-      - name: Upload AccountGrabba Android DLL
+          Write-Host "DLL: $($dll.FullName)"
+          Write-Host "Size: $($dll.Length) bytes"
+
+          "ACCOUNTGRABBA_DLL=$($dll.FullName)" |
+            Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+
+          $hash = Get-FileHash `
+            -LiteralPath $dll.FullName `
+            -Algorithm SHA256
+
+          Write-Host "SHA256: $($hash.Hash)"
+
+      - name: Upload DLL
         uses: actions/upload-artifact@v6
         with:
           name: AccountGrabba-Android-ARM64-DLL
@@ -662,11 +500,11 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload build diagnostics
+      - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: AccountGrabba-Android-Build-Diagnostics
+          name: AccountGrabba-Build-Diagnostics
           path: |
             ${{ env.ACCOUNTGRABBA_PROJECT_ROOT }}/AccountGrabbaPlugin.cs
             ${{ env.ACCOUNTGRABBA_PROJECT_ROOT }}/AccountGrabba.Android.csproj
@@ -674,39 +512,3 @@ jobs:
             ${{ env.ACCOUNTGRABBA_PROJECT_ROOT }}/global.json
           if-no-files-found: warn
           retention-days: 14
-
-      - name: Build summary
-        if: always()
-        shell: pwsh
-        run: |
-          Write-Host ""
-          Write-Host "========================================"
-          Write-Host "ACCOUNTGRABBA ANDROID BUILD SUMMARY"
-          Write-Host "========================================"
-
-          Write-Host "Project root:"
-          Write-Host $env:ACCOUNTGRABBA_PROJECT_ROOT
-
-          if ($env:ACCOUNTGRABBA_DLL) {
-            Write-Host ""
-            Write-Host "DLL:"
-            Write-Host $env:ACCOUNTGRABBA_DLL
-
-            if (Test-Path -LiteralPath $env:ACCOUNTGRABBA_DLL) {
-              $item = Get-Item -LiteralPath $env:ACCOUNTGRABBA_DLL
-
-              Write-Host "Size:"
-              Write-Host "$($item.Length) bytes"
-
-              Write-Host "SHA256:"
-              (Get-FileHash -LiteralPath $env:ACCOUNTGRABBA_DLL -Algorithm SHA256).Hash
-            }
-          }
-          else {
-            Write-Host ""
-            Write-Host "DLL was not produced."
-          }
-
-          Write-Host ""
-          Write-Host "The build must finish successfully before the DLL"
-          Write-Host "should be considered usable on the Android target."
