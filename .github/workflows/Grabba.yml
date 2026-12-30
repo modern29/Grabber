@@ -238,13 +238,13 @@ jobs:
           # This is deliberately independent of Nova.TouchUI and IMGUI callbacks.
           $fieldAnchorPattern = '(?m)^[ \t]*private\s+float\s+toastUntil\s*;\s*$'
           $fieldBlock = @'
-    private AndroidJavaObject nativeActivity;
-    private AndroidJavaObject nativeOpenButton;
-    private bool nativeUiReady;
-    private float nextNativeUiAttempt;
-    private readonly System.Collections.Concurrent.ConcurrentQueue<Action> nativeActions =
-        new System.Collections.Concurrent.ConcurrentQueue<Action>();
-'@
+            private AndroidJavaObject nativeActivity;
+            private AndroidJavaObject nativeOpenButton;
+            private bool nativeUiReady;
+            private float nextNativeUiAttempt;
+            private readonly System.Collections.Concurrent.ConcurrentQueue<Action> nativeActions =
+            new System.Collections.Concurrent.ConcurrentQueue<Action>();
+          '@
 
           if (-not $text.Contains('nativeOpenButton')) {
             if (-not [regex]::IsMatch($text, $fieldAnchorPattern)) {
@@ -269,19 +269,19 @@ jobs:
           }
 
           $awakeOld = @'
-              private void Awake()
-              {
-                  DontDestroyOnLoad(gameObject);
-                  RefreshRecords();
-              }
+            private void Awake()
+            {
+            DontDestroyOnLoad(gameObject);
+            RefreshRecords();
+            }
           '@
           $awakeNew = @'
-              private void Awake()
-              {
-                  DontDestroyOnLoad(gameObject);
-                  RefreshRecords();
-                  TryInitializeNativeButton();
-              }
+            private void Awake()
+            {
+            DontDestroyOnLoad(gameObject);
+            RefreshRecords();
+            TryInitializeNativeButton();
+            }
           '@
 
           if ($text.Contains($awakeOld)) {
@@ -296,30 +296,30 @@ jobs:
           }
 
           $updateBlock = @'
-              private void Update()
-              {
-                  while (nativeActions.TryDequeue(out Action action))
-                  {
-                      try { action(); }
-                      catch (Exception ex) { Log.LogDebug("Native action failed: " + ex.Message); }
-                  }
-          
-                  if (!nativeUiReady && Time.unscaledTime >= nextNativeUiAttempt)
-                  {
-                      nextNativeUiAttempt = Time.unscaledTime + 2f;
-                      TryInitializeNativeButton();
-                  }
-          
-                  if (!menuOpen)
-                      return;
-          
-                  if (Time.unscaledTime >= nextRefresh)
-                  {
-                      RefreshRecords();
-                      nextRefresh = Time.unscaledTime + 1.0f;
-                  }
-              }
-          
+            private void Update()
+            {
+            while (nativeActions.TryDequeue(out Action action))
+            {
+            try { action(); }
+            catch (Exception ex) { Log.LogDebug("Native action failed: " + ex.Message); }
+            }
+
+            if (!nativeUiReady && Time.unscaledTime >= nextNativeUiAttempt)
+            {
+            nextNativeUiAttempt = Time.unscaledTime + 2f;
+            TryInitializeNativeButton();
+            }
+
+            if (!menuOpen)
+            return;
+
+            if (Time.unscaledTime >= nextRefresh)
+            {
+            RefreshRecords();
+            nextRefresh = Time.unscaledTime + 1.0f;
+            }
+            }
+
           '@
 
           $text = $text.Substring(0, $updateStart) +
@@ -327,273 +327,273 @@ jobs:
                   $text.Substring($onGuiStart)
 
           $nativeMethods = @'
-              private sealed class NativeClick : AndroidJavaProxy
-              {
-                  private readonly Action action;
-          
-                  public NativeClick(Action action)
-                      : base("android.view.View$OnClickListener")
-                  {
-                      this.action = action;
-                  }
-          
-                  public void onClick(AndroidJavaObject view)
-                  {
-                      action?.Invoke();
-                  }
-              }
-          
-              private sealed class NativeDialogClick : AndroidJavaProxy
-              {
-                  private readonly Action action;
-          
-                  public NativeDialogClick(Action action)
-                      : base("android.content.DialogInterface$OnClickListener")
-                  {
-                      this.action = action;
-                  }
-          
-                  public void onClick(AndroidJavaObject dialog, int which)
-                  {
-                      action?.Invoke();
-                  }
-              }
-          
-              private void TryInitializeNativeButton()
-              {
-                  try
-                  {
-                      var player =
-                          new AndroidJavaClass("com.unity3d.player.UnityPlayer");
-          
-                      nativeActivity =
-                          player.GetStatic<AndroidJavaObject>("currentActivity");
-          
-                      if (nativeActivity == null)
-                          return;
-          
-                      RunNativeUi(() =>
-                      {
-                          if (nativeOpenButton != null)
-                              return;
-          
-                          nativeOpenButton =
-                              new AndroidJavaObject("android.widget.Button", nativeActivity);
-          
-                          nativeOpenButton.Call("setText", "Accounts");
-                          nativeOpenButton.Call("setTextSize", 18f);
-                          nativeOpenButton.Call("setAllCaps", false);
-          
-                          nativeOpenButton.Call(
-                              "setOnClickListener",
-                              new NativeClick(() =>
-                                  nativeActions.Enqueue(OpenNativeDialog)
-                              )
-                          );
-          
-                          var lp =
-                              new AndroidJavaObject(
-                                  "android.widget.FrameLayout$LayoutParams",
-                                  -2,
-                                  -2
-                              );
-          
-                          lp.Call("setMargins", 24, 24, 0, 0);
-          
-                          nativeActivity.Call(
-                              "addContentView",
-                              nativeOpenButton,
-                              lp
-                          );
-          
-                          nativeUiReady = true;
-          
-                          Log.LogInfo(
-                              "AccountGrabba native Android touch button initialized."
-                          );
-                      });
-                  }
-                  catch (Exception ex)
-                  {
-                      Log.LogDebug(
-                          "Native UI init retry: " + ex.Message
-                      );
-                  }
-              }
-          
-              private void RunNativeUi(Action action)
-              {
-                  if (nativeActivity == null || action == null)
-                      return;
-          
-                  try
-                  {
-                      nativeActivity.Call(
-                          "runOnUiThread",
-                          new AndroidJavaRunnable(() =>
-                          {
-                              try
-                              {
-                                  action();
-                              }
-                              catch (Exception ex)
-                              {
-                                  Log.LogWarning(
-                                      "Native UI error: " + ex.Message
-                                  );
-                              }
-                          })
-                      );
-                  }
-                  catch (Exception ex)
-                  {
-                      Log.LogDebug(
-                          "runOnUiThread failed: " + ex.Message
-                      );
-                  }
-              }
-          
-              private void OpenNativeDialog()
-              {
-                  RefreshRecords();
-          
-                  var text = new StringBuilder();
-          
-                  text.AppendLine(
-                      "Only identifiers exposed by Among Us are shown."
-                  );
-          
-                  text.AppendLine(
-                      "No credentials, tokens, passwords, or privacy bypasses are used."
-                  );
-          
-                  text.AppendLine();
-          
-                  foreach (var record in records)
-                  {
-                      text.AppendLine(
-                          record.Name + " — " +
-                          (
-                              record.Platform.Length == 0
-                                  ? "Unknown platform"
-                                  : record.Platform
-                          )
-                      );
-          
-                      foreach (var identifier in record.Identifiers)
-                      {
-                          text.AppendLine(
-                              "  " +
-                              identifier.Label +
-                              ": " +
-                              identifier.Value
-                          );
-                      }
-          
-                      text.AppendLine();
-                  }
-          
-                  if (records.Count == 0)
-                  {
-                      text.AppendLine(
-                          "No players with readable platform/account data are currently available."
-                      );
-                  }
-          
-                  string message = text.ToString().Trim();
-          
-                  RunNativeUi(() =>
-                  {
-                      var builder =
-                          new AndroidJavaObject(
-                              "android.app.AlertDialog$Builder",
-                              nativeActivity
-                          );
-          
-                      builder.Call(
-                          "setTitle",
-                          "AccountGrabba Android"
-                      );
-          
-                      builder.Call(
-                          "setMessage",
-                          message
-                      );
-          
-                      builder.Call(
-                          "setNegativeButton",
-                          "Close",
-                          null
-                      );
-          
-                      builder.Call(
-                          "setPositiveButton",
-                          "Copy all",
-                          new NativeDialogClick(
-                              () => CopyNativeText(message)
-                          )
-                      );
-          
-                      var dialog =
-                          builder.Call<AndroidJavaObject>("create");
-          
-                      dialog.Call("show");
-                  });
-              }
-          
-              private void CopyNativeText(string value)
-              {
-                  try
-                  {
-                      var clipClass =
-                          new AndroidJavaClass(
-                              "android.content.ClipData"
-                          );
-          
-                      var clip =
-                          clipClass.CallStatic<AndroidJavaObject>(
-                              "newPlainText",
-                              "AccountGrabba",
-                              value
-                          );
-          
-                      var clipboard =
-                          nativeActivity.Call<AndroidJavaObject>(
-                              "getSystemService",
-                              "clipboard"
-                          );
-          
-                      clipboard.Call(
-                          "setPrimaryClip",
-                          clip
-                      );
-          
-                      RunNativeUi(() =>
-                      {
-                          var toastClass =
-                              new AndroidJavaClass(
-                                  "android.widget.Toast"
-                              );
-          
-                          var toast =
-                              toastClass.CallStatic<AndroidJavaObject>(
-                                  "makeText",
-                                  nativeActivity,
-                                  "Copied",
-                                  0
-                              );
-          
-                          toast.Call("show");
-                      });
-                  }
-                  catch (Exception ex)
-                  {
-                      Log.LogWarning(
-                          "Native clipboard failed: " + ex.Message
-                      );
-                  }
-              }
-          
+            private sealed class NativeClick : AndroidJavaProxy
+            {
+            private readonly Action action;
+
+            public NativeClick(Action action)
+            : base("android.view.View$OnClickListener")
+            {
+            this.action = action;
+            }
+
+            public void onClick(AndroidJavaObject view)
+            {
+            action?.Invoke();
+            }
+            }
+
+            private sealed class NativeDialogClick : AndroidJavaProxy
+            {
+            private readonly Action action;
+
+            public NativeDialogClick(Action action)
+            : base("android.content.DialogInterface$OnClickListener")
+            {
+            this.action = action;
+            }
+
+            public void onClick(AndroidJavaObject dialog, int which)
+            {
+            action?.Invoke();
+            }
+            }
+
+            private void TryInitializeNativeButton()
+            {
+            try
+            {
+            var player =
+            new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+
+            nativeActivity =
+            player.GetStatic<AndroidJavaObject>("currentActivity");
+
+            if (nativeActivity == null)
+            return;
+
+            RunNativeUi(() =>
+            {
+            if (nativeOpenButton != null)
+            return;
+
+            nativeOpenButton =
+            new AndroidJavaObject("android.widget.Button", nativeActivity);
+
+            nativeOpenButton.Call("setText", "Accounts");
+            nativeOpenButton.Call("setTextSize", 18f);
+            nativeOpenButton.Call("setAllCaps", false);
+
+            nativeOpenButton.Call(
+            "setOnClickListener",
+            new NativeClick(() =>
+            nativeActions.Enqueue(OpenNativeDialog)
+            )
+            );
+
+            var lp =
+            new AndroidJavaObject(
+            "android.widget.FrameLayout$LayoutParams",
+            -2,
+            -2
+            );
+
+            lp.Call("setMargins", 24, 24, 0, 0);
+
+            nativeActivity.Call(
+            "addContentView",
+            nativeOpenButton,
+            lp
+            );
+
+            nativeUiReady = true;
+
+            Log.LogInfo(
+            "AccountGrabba native Android touch button initialized."
+            );
+            });
+            }
+            catch (Exception ex)
+            {
+            Log.LogDebug(
+            "Native UI init retry: " + ex.Message
+            );
+            }
+            }
+
+            private void RunNativeUi(Action action)
+            {
+            if (nativeActivity == null || action == null)
+            return;
+
+            try
+            {
+            nativeActivity.Call(
+            "runOnUiThread",
+            new AndroidJavaRunnable(() =>
+            {
+            try
+            {
+            action();
+            }
+            catch (Exception ex)
+            {
+            Log.LogWarning(
+            "Native UI error: " + ex.Message
+            );
+            }
+            })
+            );
+            }
+            catch (Exception ex)
+            {
+            Log.LogDebug(
+            "runOnUiThread failed: " + ex.Message
+            );
+            }
+            }
+
+            private void OpenNativeDialog()
+            {
+            RefreshRecords();
+
+            var text = new StringBuilder();
+
+            text.AppendLine(
+            "Only identifiers exposed by Among Us are shown."
+            );
+
+            text.AppendLine(
+            "No credentials, tokens, passwords, or privacy bypasses are used."
+            );
+
+            text.AppendLine();
+
+            foreach (var record in records)
+            {
+            text.AppendLine(
+            record.Name + " — " +
+            (
+            record.Platform.Length == 0
+            ? "Unknown platform"
+            : record.Platform
+            )
+            );
+
+            foreach (var identifier in record.Identifiers)
+            {
+            text.AppendLine(
+            "  " +
+            identifier.Label +
+            ": " +
+            identifier.Value
+            );
+            }
+
+            text.AppendLine();
+            }
+
+            if (records.Count == 0)
+            {
+            text.AppendLine(
+            "No players with readable platform/account data are currently available."
+            );
+            }
+
+            string message = text.ToString().Trim();
+
+            RunNativeUi(() =>
+            {
+            var builder =
+            new AndroidJavaObject(
+            "android.app.AlertDialog$Builder",
+            nativeActivity
+            );
+
+            builder.Call(
+            "setTitle",
+            "AccountGrabba Android"
+            );
+
+            builder.Call(
+            "setMessage",
+            message
+            );
+
+            builder.Call(
+            "setNegativeButton",
+            "Close",
+            null
+            );
+
+            builder.Call(
+            "setPositiveButton",
+            "Copy all",
+            new NativeDialogClick(
+            () => CopyNativeText(message)
+            )
+            );
+
+            var dialog =
+            builder.Call<AndroidJavaObject>("create");
+
+            dialog.Call("show");
+            });
+            }
+
+            private void CopyNativeText(string value)
+            {
+            try
+            {
+            var clipClass =
+            new AndroidJavaClass(
+            "android.content.ClipData"
+            );
+
+            var clip =
+            clipClass.CallStatic<AndroidJavaObject>(
+            "newPlainText",
+            "AccountGrabba",
+            value
+            );
+
+            var clipboard =
+            nativeActivity.Call<AndroidJavaObject>(
+            "getSystemService",
+            "clipboard"
+            );
+
+            clipboard.Call(
+            "setPrimaryClip",
+            clip
+            );
+
+            RunNativeUi(() =>
+            {
+            var toastClass =
+            new AndroidJavaClass(
+            "android.widget.Toast"
+            );
+
+            var toast =
+            toastClass.CallStatic<AndroidJavaObject>(
+            "makeText",
+            nativeActivity,
+            "Copied",
+            0
+            );
+
+            toast.Call("show");
+            });
+            }
+            catch (Exception ex)
+            {
+            Log.LogWarning(
+            "Native clipboard failed: " + ex.Message
+            );
+            }
+            }
+
           '@
 
           if (-not $text.Contains('private sealed class NativeClick')) {
@@ -624,20 +624,20 @@ jobs:
           )
 
           $detailsAnchor = @'
-              private void DrawDetails()
-              {
-                  if (GUILayout.Button("← Player list", styles["smallButton"], GUILayout.Height(52f)))
+            private void DrawDetails()
+            {
+            if (GUILayout.Button("← Player list", styles["smallButton"], GUILayout.Height(52f)))
           '@
 
           $detailsNew = @'
-              private void DrawDetails()
-              {
-                  if (selectedIndex < 0 || selectedIndex >= records.Count)
-                      return;
-          
-                  AccountRecord record = records[selectedIndex];
-          
-                  if (GUILayout.Button("← Player list", styles["smallButton"], GUILayout.Height(52f)))
+            private void DrawDetails()
+            {
+            if (selectedIndex < 0 || selectedIndex >= records.Count)
+            return;
+
+            AccountRecord record = records[selectedIndex];
+
+            if (GUILayout.Button("← Player list", styles["smallButton"], GUILayout.Height(52f)))
           '@
 
           if ($text.Contains($detailsAnchor)) {
