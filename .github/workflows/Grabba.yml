@@ -214,6 +214,19 @@ jobs:
             $root `
             "global.json"
 
+          # This is intentionally inside the project tree.
+          # The AccountGrabba Android csproj has an AfterTargets=Build
+          # target that copies $(TargetPath) into $(AndroidOutDir).
+          $androidOut = Join-Path `
+            $root `
+            "out"
+
+          New-Item `
+            -ItemType Directory `
+            -Path $androidOut `
+            -Force |
+            Out-Null
+
           $propsLines = @(
             "<Project>",
             "  <PropertyGroup>",
@@ -225,6 +238,7 @@ jobs:
             "    <NoWarn>`$(NoWarn);CA2255</NoWarn>",
             "    <AndroidInteropDir>`$(MSBuildThisFileDirectory)refs\interop\</AndroidInteropDir>",
             "    <AndroidBepInExDir>`$(MSBuildThisFileDirectory)refs\bepinex\</AndroidBepInExDir>",
+            "    <AndroidOutDir>`$(MSBuildThisFileDirectory)out\</AndroidOutDir>",
             "  </PropertyGroup>",
             "  <ItemGroup>",
             "    <AndroidGameDll Include=`"`$(AndroidInteropDir)*.dll`" Exclude=`"`$(AndroidInteropDir)Il2CppInterop.*.dll;`$(AndroidInteropDir)Sentry*.dll;`$(AndroidInteropDir)io.sentry*.dll`" />",
@@ -255,6 +269,7 @@ jobs:
             -Encoding utf8
 
           Write-Host "Created Directory.Build.props"
+          Write-Host "AndroidOutDir: $androidOut"
           Write-Host "Created global.json"
 
       - name: Patch AccountGrabba source
@@ -286,16 +301,10 @@ jobs:
           )
 
           # ------------------------------------------------------------
-          # Android interop compatibility.
-          #
-          # The Android interop assemblies used by this build do NOT
-          # expose AndroidJavaClass/AndroidJavaObject as IDisposable.
-          #
-          # Therefore these exact five "using var" declarations from
-          # CopyToClipboard must be ordinary variables.
+          # AndroidJavaClass / AndroidJavaObject IDisposable fix.
           # ------------------------------------------------------------
 
-          $originalAndroidJavaLines = @(
+          $oldLines = @(
               'using var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");',
               'using var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");',
               'using var clipboard = activity.Call<AndroidJavaObject>("getSystemService", "clipboard");',
@@ -303,7 +312,7 @@ jobs:
               'using var clip = clipDataClass.CallStatic<AndroidJavaObject>("newPlainText", "AccountGrabba", value);'
           )
 
-          $replacementAndroidJavaLines = @(
+          $newLines = @(
               'var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");',
               'var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");',
               'var clipboard = activity.Call<AndroidJavaObject>("getSystemService", "clipboard");',
@@ -311,70 +320,56 @@ jobs:
               'var clip = clipDataClass.CallStatic<AndroidJavaObject>("newPlainText", "AccountGrabba", value);'
           )
 
-          for ($i = 0; $i -lt $originalAndroidJavaLines.Count; $i++) {
+          for ($i = 0; $i -lt $oldLines.Count; $i++) {
 
-              $oldLine = $originalAndroidJavaLines[$i]
-              $newLine = $replacementAndroidJavaLines[$i]
-
-              if ($text.Contains($oldLine)) {
+              if ($text.Contains($oldLines[$i])) {
 
                   $text = $text.Replace(
-                      $oldLine,
-                      $newLine
+                      $oldLines[$i],
+                      $newLines[$i]
                   )
 
-                  Write-Host "Patched:"
-                  Write-Host "  $oldLine"
-                  Write-Host "  -> $newLine"
+                  Write-Host "Converted AndroidJava declaration $($i + 1)."
               }
           }
 
           # ------------------------------------------------------------
-          # Make toast fields static ONLY if they are actual field
-          # declarations.
-          #
-          # Never modify assignments/usages.
+          # Static toast fields.
+          # Only actual declarations are changed.
           # ------------------------------------------------------------
 
           $lines = [System.Collections.Generic.List[string]](
               [string[]]($text -split "`r?`n")
           )
 
-          $toastChanged = $false
-          $toastUntilChanged = $false
-
           for ($i = 0; $i -lt $lines.Count; $i++) {
 
               $line = $lines[$i]
 
-              # Actual toast field declaration.
               if (
                   $line -match
                   '^\s*(private|public|protected|internal)\s+(?!static\b)(?!const\b)([A-Za-z_][A-Za-z0-9_<>,\.\[\]\?]*)\s+toast\s*(?:=|;)'
               ) {
+
                   $lines[$i] = [regex]::Replace(
                       $line,
                       '^(\s*)((?:private|public|protected|internal)\s+)',
                       '$1$2static '
                   )
 
-                  $toastChanged = $true
                   continue
               }
 
-              # Actual toastUntil field declaration.
               if (
                   $line -match
                   '^\s*(private|public|protected|internal)\s+(?!static\b)(?!const\b)([A-Za-z_][A-Za-z0-9_<>,\.\[\]\?]*)\s+toastUntil\s*(?:=|;)'
               ) {
+
                   $lines[$i] = [regex]::Replace(
                       $line,
                       '^(\s*)((?:private|public|protected|internal)\s+)',
                       '$1$2static '
                   )
-
-                  $toastUntilChanged = $true
-                  continue
               }
           }
 
@@ -384,34 +379,17 @@ jobs:
           )
 
           # ------------------------------------------------------------
-          # Verify the five problematic declarations are gone.
+          # Safety validation.
           # ------------------------------------------------------------
 
-          foreach ($line in $originalAndroidJavaLines) {
-
-              if ($text.Contains($line)) {
-                  throw "AndroidJava IDisposable using declaration remains: $line"
-              }
-          }
-
-          # There must not be a using-var AndroidJava declaration left.
           if (
               [regex]::IsMatch(
                   $text,
                   '(?m)^\s*using\s+var\s+\w+\s*=.*AndroidJava(?:Class|Object)'
               )
           ) {
-              throw "A using-var AndroidJavaClass/AndroidJavaObject declaration remains."
+              throw "AndroidJava using-var declaration remains."
           }
-
-          # ------------------------------------------------------------
-          # IMPORTANT SAFETY CHECK:
-          # never allow the previous broken patch to create:
-          #
-          #   static toast = ...
-          #   static toastUntil = ...
-          #
-          # ------------------------------------------------------------
 
           if (
               [regex]::IsMatch(
@@ -436,33 +414,7 @@ jobs:
             -Value $text `
             -Encoding utf8
 
-          Write-Host ""
-          Write-Host "Patch summary:"
-          Write-Host "  toast declaration changed: $toastChanged"
-          Write-Host "  toastUntil declaration changed: $toastUntilChanged"
-          Write-Host ""
-
-          Write-Host "CopyToClipboard after patch:"
-
-          $finalLines = Get-Content `
-            -LiteralPath $source `
-            -Encoding utf8
-
-          for ($i = 0; $i -lt $finalLines.Count; $i++) {
-
-              if (
-                  $finalLines[$i] -match
-                  'AndroidJavaClass|AndroidJavaObject|CopyToClipboard|toastUntil'
-              ) {
-                  if ($i -ge 855 -and $i -le 885) {
-                      Write-Host (
-                          "{0}: {1}" -f
-                          ($i + 1),
-                          $finalLines[$i]
-                      )
-                  }
-              }
-          }
+          Write-Host "AccountGrabba source patch completed."
 
       - name: Validate references
         shell: pwsh
@@ -473,6 +425,7 @@ jobs:
             $env:ACCOUNTGRABBA_PROJECT `
             /t:Restore `
             /getProperty:TargetFramework `
+            /getProperty:AndroidOutDir `
             /getItem:Reference `
             /nologo
 
@@ -510,50 +463,69 @@ jobs:
               throw "AccountGrabba build failed."
           }
 
-      - name: Find DLL
+      - name: Verify built DLL
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          $dll = Get-ChildItem `
-            -Path $env:ACCOUNTGRABBA_PROJECT_ROOT `
-            -Recurse `
-            -Filter "AccountGrabba.dll" `
-            -File |
-            Where-Object {
-                $_.FullName -notmatch "\\obj\\"
-            } |
-            Sort-Object LastWriteTimeUtc -Descending |
-            Select-Object -First 1
+          $dll = Join-Path `
+            $env:ACCOUNTGRABBA_PROJECT_ROOT `
+            "bin\Release\net10.0\AccountGrabba.dll"
 
-          if (-not $dll) {
+          if (-not (Test-Path -LiteralPath $dll)) {
               throw "AccountGrabba.dll was not produced."
           }
 
-          if ($dll.Length -lt 10000) {
+          $info = Get-Item `
+            -LiteralPath $dll
+
+          if ($info.Length -lt 10000) {
               throw "AccountGrabba.dll is unexpectedly small."
           }
 
-          Write-Host "DLL: $($dll.FullName)"
-          Write-Host "Size: $($dll.Length) bytes"
+          Write-Host "Built DLL:"
+          Write-Host $dll
+          Write-Host "Size: $($info.Length) bytes"
 
-          "ACCOUNTGRABBA_DLL=$($dll.FullName)" |
+          $hash = Get-FileHash `
+            -LiteralPath $dll `
+            -Algorithm SHA256
+
+          Write-Host "SHA256: $($hash.Hash)"
+
+          "ACCOUNTGRABBA_DLL=$dll" |
             Out-File `
               $env:GITHUB_ENV `
               -Encoding utf8 `
               -Append
 
-          $hash = Get-FileHash `
-            -LiteralPath $dll.FullName `
-            -Algorithm SHA256
+      - name: Verify Android output
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
 
-          Write-Host "SHA256: $($hash.Hash)"
+          $outDll = Join-Path `
+            $env:ACCOUNTGRABBA_PROJECT_ROOT `
+            "out\AccountGrabba.dll"
+
+          if (-not (Test-Path -LiteralPath $outDll)) {
+              throw "Post-build Android output was not created: $outDll"
+          }
+
+          $info = Get-Item `
+            -LiteralPath $outDll
+
+          Write-Host "Android output:"
+          Write-Host $outDll
+          Write-Host "Size: $($info.Length) bytes"
 
       - name: Upload DLL
         uses: actions/upload-artifact@v6
         with:
           name: AccountGrabba-Android-ARM64-DLL
-          path: ${{ env.ACCOUNTGRABBA_DLL }}
+          path: |
+            ${{ env.ACCOUNTGRABBA_DLL }}
+            ${{ env.ACCOUNTGRABBA_PROJECT_ROOT }}/out/AccountGrabba.dll
           if-no-files-found: error
           retention-days: 30
 
