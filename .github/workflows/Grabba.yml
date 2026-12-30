@@ -17,7 +17,6 @@ jobs:
     timeout-minutes: 60
 
     steps:
-
       - name: Checkout Grabber
         uses: actions/checkout@v5
 
@@ -37,166 +36,90 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-
-          $zip = Join-Path `
-            $env:GITHUB_WORKSPACE `
-            ".github\workflows\AccountGrabba-Android-Project.zip"
-
-          $root = Join-Path `
-            $env:RUNNER_TEMP `
-            "AccountGrabbaProject"
+          $zip = Join-Path $env:GITHUB_WORKSPACE ".github\workflows\AccountGrabba-Android-Project.zip"
+          $root = Join-Path $env:RUNNER_TEMP "AccountGrabbaProject"
 
           if (-not (Test-Path -LiteralPath $zip)) {
-              throw "Project archive not found: $zip"
+            throw "Project archive not found: $zip"
           }
 
           if (Test-Path -LiteralPath $root) {
-              Remove-Item `
-                -LiteralPath $root `
-                -Recurse `
-                -Force
+            Remove-Item -LiteralPath $root -Recurse -Force
           }
 
-          New-Item `
-            -ItemType Directory `
-            -Path $root `
-            -Force |
-            Out-Null
+          New-Item -ItemType Directory -Path $root -Force | Out-Null
+          Expand-Archive -LiteralPath $zip -DestinationPath $root -Force
 
-          Expand-Archive `
-            -LiteralPath $zip `
-            -DestinationPath $root `
-            -Force
-
-          $project = Get-ChildItem `
-            -Path $root `
-            -Recurse `
-            -Filter "AccountGrabba.Android.csproj" `
-            -File |
+          $project = Get-ChildItem -Path $root -Recurse -Filter "AccountGrabba.Android.csproj" -File |
             Select-Object -First 1
 
           if (-not $project) {
-              throw "AccountGrabba.Android.csproj was not found."
+            throw "AccountGrabba.Android.csproj was not found."
           }
 
           $projectRoot = $project.Directory.FullName
 
-          Write-Host "Project: $($project.FullName)"
-          Write-Host "Root:    $projectRoot"
-
           "ACCOUNTGRABBA_PROJECT_ROOT=$projectRoot" |
-            Out-File `
-              $env:GITHUB_ENV `
-              -Encoding utf8 `
-              -Append
+            Out-File $env:GITHUB_ENV -Encoding utf8 -Append
 
           "ACCOUNTGRABBA_PROJECT=$($project.FullName)" |
-            Out-File `
-              $env:GITHUB_ENV `
-              -Encoding utf8 `
-              -Append
+            Out-File $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Prepare Android references
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          $hydra = Join-Path `
-            $env:GITHUB_WORKSPACE `
-            "Hydraplus"
-
-          $helper = Join-Path `
-            $hydra `
-            "tools\get-build-files.ps1"
+          $hydra = Join-Path $env:GITHUB_WORKSPACE "Hydraplus"
+          $helper = Join-Path $hydra "tools\get-build-files.ps1"
 
           if (-not (Test-Path -LiteralPath $helper)) {
-              throw "Hydraplus build helper not found."
+            throw "Hydraplus build helper not found."
           }
 
           Push-Location $hydra
-
           try {
-              & $helper
-
-              if ($LASTEXITCODE -ne 0) {
-                  throw "Hydraplus reference preparation failed."
-              }
+            & $helper
+            if ($LASTEXITCODE -ne 0) {
+              throw "Hydraplus reference preparation failed."
+            }
           }
           finally {
-              Pop-Location
+            Pop-Location
           }
 
-          $interopSource = Join-Path `
-            $hydra `
-            "Others\refs\interop"
-
-          $bepSource = Join-Path `
-            $hydra `
-            "Others\refs\bepinex"
+          $interopSource = Join-Path $hydra "Others\refs\interop"
+          $bepSource = Join-Path $hydra "Others\refs\bepinex"
 
           if (-not (Test-Path -LiteralPath $interopSource)) {
-              throw "Interop references were not generated."
+            throw "Interop references were not generated."
           }
 
           if (-not (Test-Path -LiteralPath $bepSource)) {
-              throw "BepInEx references were not generated."
+            throw "BepInEx references were not generated."
           }
 
-          $interopDest = Join-Path `
-            $env:ACCOUNTGRABBA_PROJECT_ROOT `
-            "refs\interop"
+          $interopDest = Join-Path $env:ACCOUNTGRABBA_PROJECT_ROOT "refs\interop"
+          $bepDest = Join-Path $env:ACCOUNTGRABBA_PROJECT_ROOT "refs\bepinex"
 
-          $bepDest = Join-Path `
-            $env:ACCOUNTGRABBA_PROJECT_ROOT `
-            "refs\bepinex"
+          New-Item -ItemType Directory -Path $interopDest -Force | Out-Null
+          New-Item -ItemType Directory -Path $bepDest -Force | Out-Null
 
-          New-Item `
-            -ItemType Directory `
-            -Path $interopDest `
-            -Force |
-            Out-Null
+          Copy-Item (Join-Path $interopSource "*") $interopDest -Recurse -Force
+          Copy-Item (Join-Path $bepSource "*") $bepDest -Recurse -Force
 
-          New-Item `
-            -ItemType Directory `
-            -Path $bepDest `
-            -Force |
-            Out-Null
-
-          Copy-Item `
-            (Join-Path $interopSource "*") `
-            $interopDest `
-            -Recurse `
-            -Force
-
-          Copy-Item `
-            (Join-Path $bepSource "*") `
-            $bepDest `
-            -Recurse `
-            -Force
-
-          $interopCount = @(
-              Get-ChildItem `
-                -LiteralPath $interopDest `
-                -Filter "*.dll" `
-                -File
-          ).Count
-
-          $bepCount = @(
-              Get-ChildItem `
-                -LiteralPath $bepDest `
-                -Filter "*.dll" `
-                -File
-          ).Count
+          $interopCount = @(Get-ChildItem -LiteralPath $interopDest -Filter "*.dll" -File).Count
+          $bepCount = @(Get-ChildItem -LiteralPath $bepDest -Filter "*.dll" -File).Count
 
           Write-Host "Interop DLLs: $interopCount"
           Write-Host "BepInEx DLLs: $bepCount"
 
           if ($interopCount -eq 0) {
-              throw "No interop DLLs found."
+            throw "No interop DLLs found."
           }
 
           if ($bepCount -eq 0) {
-              throw "No BepInEx DLLs found."
+            throw "No BepInEx DLLs found."
           }
 
       - name: Create build configuration
@@ -205,27 +128,11 @@ jobs:
           $ErrorActionPreference = "Stop"
 
           $root = $env:ACCOUNTGRABBA_PROJECT_ROOT
+          $props = Join-Path $root "Directory.Build.props"
+          $global = Join-Path $root "global.json"
+          $androidOut = Join-Path $root "out"
 
-          $props = Join-Path `
-            $root `
-            "Directory.Build.props"
-
-          $global = Join-Path `
-            $root `
-            "global.json"
-
-          # This is intentionally inside the project tree.
-          # The AccountGrabba Android csproj has an AfterTargets=Build
-          # target that copies $(TargetPath) into $(AndroidOutDir).
-          $androidOut = Join-Path `
-            $root `
-            "out"
-
-          New-Item `
-            -ItemType Directory `
-            -Path $androidOut `
-            -Force |
-            Out-Null
+          New-Item -ItemType Directory -Path $androidOut -Force | Out-Null
 
           $propsLines = @(
             "<Project>",
@@ -248,10 +155,7 @@ jobs:
             "</Project>"
           )
 
-          Set-Content `
-            -LiteralPath $props `
-            -Value $propsLines `
-            -Encoding utf8
+          Set-Content -LiteralPath $props -Value $propsLines -Encoding utf8
 
           $globalLines = @(
             "{",
@@ -263,166 +167,491 @@ jobs:
             "}"
           )
 
-          Set-Content `
-            -LiteralPath $global `
-            -Value $globalLines `
-            -Encoding utf8
+          Set-Content -LiteralPath $global -Value $globalLines -Encoding utf8
 
-          Write-Host "Created Directory.Build.props"
-          Write-Host "AndroidOutDir: $androidOut"
-          Write-Host "Created global.json"
-
-      - name: Patch AccountGrabba source
+      - name: Patch AccountGrabba source for Android
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          $source = Join-Path `
-            $env:ACCOUNTGRABBA_PROJECT_ROOT `
-            "AccountGrabbaPlugin.cs"
-
+          $source = Join-Path $env:ACCOUNTGRABBA_PROJECT_ROOT "AccountGrabbaPlugin.cs"
           if (-not (Test-Path -LiteralPath $source)) {
-              throw "AccountGrabbaPlugin.cs not found."
+            throw "AccountGrabbaPlugin.cs not found."
           }
 
-          $text = Get-Content `
-            -LiteralPath $source `
-            -Raw `
-            -Encoding utf8
+          $text = Get-Content -LiteralPath $source -Raw -Encoding utf8
 
-          # ------------------------------------------------------------
-          # RectOffset compatibility.
-          # ------------------------------------------------------------
-
+          # Unity/Android interop compatibility.
           $text = [regex]::Replace(
-              $text,
-              'new\s+RectOffset\s*\(\s*([^,\(\)]+)\s*,\s*([^,\(\)]+)\s*,\s*([^,\(\)]+)\s*,\s*([^\(\)]+)\s*\)',
-              'new RectOffset { left = $1, right = $2, top = $3, bottom = $4 }'
+            $text,
+            'new\s+RectOffset\s*\(\s*([^,\(\)]+)\s*,\s*([^,\(\)]+)\s*,\s*([^,\(\)]+)\s*,\s*([^\(\)]+)\s*\)',
+            'new RectOffset { left = $1, right = $2, top = $3, bottom = $4 }'
           )
 
-          # ------------------------------------------------------------
-          # AndroidJavaClass / AndroidJavaObject IDisposable fix.
-          # ------------------------------------------------------------
-
           $oldLines = @(
-              'using var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");',
-              'using var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");',
-              'using var clipboard = activity.Call<AndroidJavaObject>("getSystemService", "clipboard");',
-              'using var clipDataClass = new AndroidJavaClass("android.content.ClipData");',
-              'using var clip = clipDataClass.CallStatic<AndroidJavaObject>("newPlainText", "AccountGrabba", value);'
+            'using var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");',
+            'using var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");',
+            'using var clipboard = activity.Call<AndroidJavaObject>("getSystemService", "clipboard");',
+            'using var clipDataClass = new AndroidJavaClass("android.content.ClipData");',
+            'using var clip = clipDataClass.CallStatic<AndroidJavaObject>("newPlainText", "AccountGrabba", value);'
           )
 
           $newLines = @(
-              'var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");',
-              'var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");',
-              'var clipboard = activity.Call<AndroidJavaObject>("getSystemService", "clipboard");',
-              'var clipDataClass = new AndroidJavaClass("android.content.ClipData");',
-              'var clip = clipDataClass.CallStatic<AndroidJavaObject>("newPlainText", "AccountGrabba", value);'
+            'var unityPlayer = new AndroidJavaClass("com.unity3d.player.UnityPlayer");',
+            'var activity = unityPlayer.GetStatic<AndroidJavaObject>("currentActivity");',
+            'var clipboard = activity.Call<AndroidJavaObject>("getSystemService", "clipboard");',
+            'var clipDataClass = new AndroidJavaClass("android.content.ClipData");',
+            'var clip = clipDataClass.CallStatic<AndroidJavaObject>("newPlainText", "AccountGrabba", value);'
           )
 
           for ($i = 0; $i -lt $oldLines.Count; $i++) {
-
-              if ($text.Contains($oldLines[$i])) {
-
-                  $text = $text.Replace(
-                      $oldLines[$i],
-                      $newLines[$i]
-                  )
-
-                  Write-Host "Converted AndroidJava declaration $($i + 1)."
-              }
+            $text = $text.Replace($oldLines[$i], $newLines[$i])
           }
 
-          # ------------------------------------------------------------
-          # Static toast fields.
-          # Only actual declarations are changed.
-          # ------------------------------------------------------------
-
+          # These fields are read by Android callback code; make them static so the
+          # callback does not depend on an IMGUI instance.
           $lines = [System.Collections.Generic.List[string]](
-              [string[]]($text -split "`r?`n")
+            [string[]]($text -split "`r?`n")
           )
 
           for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match '^\s*(private|public|protected|internal)\s+(?!static\b)(?!const\b)(string)\s+toast\s*(?:=|;)') {
+              $lines[$i] = [regex]::Replace(
+                $lines[$i],
+                '^(\s*)((?:private|public|protected|internal)\s+)',
+                '$1$2static '
+              )
+            }
 
-              $line = $lines[$i]
-
-              if (
-                  $line -match
-                  '^\s*(private|public|protected|internal)\s+(?!static\b)(?!const\b)([A-Za-z_][A-Za-z0-9_<>,\.\[\]\?]*)\s+toast\s*(?:=|;)'
-              ) {
-
-                  $lines[$i] = [regex]::Replace(
-                      $line,
-                      '^(\s*)((?:private|public|protected|internal)\s+)',
-                      '$1$2static '
-                  )
-
-                  continue
-              }
-
-              if (
-                  $line -match
-                  '^\s*(private|public|protected|internal)\s+(?!static\b)(?!const\b)([A-Za-z_][A-Za-z0-9_<>,\.\[\]\?]*)\s+toastUntil\s*(?:=|;)'
-              ) {
-
-                  $lines[$i] = [regex]::Replace(
-                      $line,
-                      '^(\s*)((?:private|public|protected|internal)\s+)',
-                      '$1$2static '
-                  )
-              }
+            if ($lines[$i] -match '^\s*(private|public|protected|internal)\s+(?!static\b)(?!const\b)(float)\s+toastUntil\s*(?:=|;)') {
+              $lines[$i] = [regex]::Replace(
+                $lines[$i],
+                '^(\s*)((?:private|public|protected|internal)\s+)',
+                '$1$2static '
+              )
+            }
           }
 
-          $text = [string]::Join(
-              [Environment]::NewLine,
-              $lines
+          $text = [string]::Join([Environment]::NewLine, $lines)
+
+          # Add a native Android touch button + native Android dialog.
+          # This is deliberately independent of Nova.TouchUI and IMGUI callbacks.
+          $fieldAnchor = '    private float toastUntil;'
+          $fieldBlock = @'
+              private AndroidJavaObject nativeActivity;
+              private AndroidJavaObject nativeOpenButton;
+              private bool nativeUiReady;
+              private float nextNativeUiAttempt;
+              private readonly System.Collections.Concurrent.ConcurrentQueue<Action> nativeActions =
+                  new System.Collections.Concurrent.ConcurrentQueue<Action>();
+          '@
+
+          if (-not $text.Contains('nativeOpenButton')) {
+            if (-not $text.Contains($fieldAnchor)) {
+              throw "Could not locate toastUntil field."
+            }
+            $text = $text.Replace(
+              $fieldAnchor,
+              $fieldAnchor + [Environment]::NewLine + $fieldBlock.TrimEnd()
+            )
+          }
+
+          $awakeOld = @'
+              private void Awake()
+              {
+                  DontDestroyOnLoad(gameObject);
+                  RefreshRecords();
+              }
+          '@
+          $awakeNew = @'
+              private void Awake()
+              {
+                  DontDestroyOnLoad(gameObject);
+                  RefreshRecords();
+                  TryInitializeNativeButton();
+              }
+          '@
+
+          if ($text.Contains($awakeOld)) {
+            $text = $text.Replace($awakeOld, $awakeNew)
+          }
+
+          $updateStart = $text.IndexOf('    private void Update()')
+          $onGuiStart = $text.IndexOf('    private void OnGUI()', $updateStart)
+
+          if ($updateStart -lt 0 -or $onGuiStart -lt 0) {
+            throw "Could not locate Update()/OnGUI()."
+          }
+
+          $updateBlock = @'
+              private void Update()
+              {
+                  while (nativeActions.TryDequeue(out Action action))
+                  {
+                      try { action(); }
+                      catch (Exception ex) { Log.LogDebug("Native action failed: " + ex.Message); }
+                  }
+          
+                  if (!nativeUiReady && Time.unscaledTime >= nextNativeUiAttempt)
+                  {
+                      nextNativeUiAttempt = Time.unscaledTime + 2f;
+                      TryInitializeNativeButton();
+                  }
+          
+                  if (!menuOpen)
+                      return;
+          
+                  if (Time.unscaledTime >= nextRefresh)
+                  {
+                      RefreshRecords();
+                      nextRefresh = Time.unscaledTime + 1.0f;
+                  }
+              }
+          
+          '@
+
+          $text = $text.Substring(0, $updateStart) +
+                  $updateBlock +
+                  $text.Substring($onGuiStart)
+
+          $nativeMethods = @'
+              private sealed class NativeClick : AndroidJavaProxy
+              {
+                  private readonly Action action;
+          
+                  public NativeClick(Action action)
+                      : base("android.view.View$OnClickListener")
+                  {
+                      this.action = action;
+                  }
+          
+                  public void onClick(AndroidJavaObject view)
+                  {
+                      action?.Invoke();
+                  }
+              }
+          
+              private sealed class NativeDialogClick : AndroidJavaProxy
+              {
+                  private readonly Action action;
+          
+                  public NativeDialogClick(Action action)
+                      : base("android.content.DialogInterface$OnClickListener")
+                  {
+                      this.action = action;
+                  }
+          
+                  public void onClick(AndroidJavaObject dialog, int which)
+                  {
+                      action?.Invoke();
+                  }
+              }
+          
+              private void TryInitializeNativeButton()
+              {
+                  try
+                  {
+                      var player =
+                          new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+          
+                      nativeActivity =
+                          player.GetStatic<AndroidJavaObject>("currentActivity");
+          
+                      if (nativeActivity == null)
+                          return;
+          
+                      RunNativeUi(() =>
+                      {
+                          if (nativeOpenButton != null)
+                              return;
+          
+                          nativeOpenButton =
+                              new AndroidJavaObject("android.widget.Button", nativeActivity);
+          
+                          nativeOpenButton.Call("setText", "Accounts");
+                          nativeOpenButton.Call("setTextSize", 18f);
+                          nativeOpenButton.Call("setAllCaps", false);
+          
+                          nativeOpenButton.Call(
+                              "setOnClickListener",
+                              new NativeClick(() =>
+                                  nativeActions.Enqueue(OpenNativeDialog)
+                              )
+                          );
+          
+                          var lp =
+                              new AndroidJavaObject(
+                                  "android.widget.FrameLayout$LayoutParams",
+                                  -2,
+                                  -2
+                              );
+          
+                          lp.Call("setMargins", 24, 24, 0, 0);
+          
+                          nativeActivity.Call(
+                              "addContentView",
+                              nativeOpenButton,
+                              lp
+                          );
+          
+                          nativeUiReady = true;
+          
+                          Log.LogInfo(
+                              "AccountGrabba native Android touch button initialized."
+                          );
+                      });
+                  }
+                  catch (Exception ex)
+                  {
+                      Log.LogDebug(
+                          "Native UI init retry: " + ex.Message
+                      );
+                  }
+              }
+          
+              private void RunNativeUi(Action action)
+              {
+                  if (nativeActivity == null || action == null)
+                      return;
+          
+                  try
+                  {
+                      nativeActivity.Call(
+                          "runOnUiThread",
+                          new AndroidJavaRunnable(() =>
+                          {
+                              try
+                              {
+                                  action();
+                              }
+                              catch (Exception ex)
+                              {
+                                  Log.LogWarning(
+                                      "Native UI error: " + ex.Message
+                                  );
+                              }
+                          })
+                      );
+                  }
+                  catch (Exception ex)
+                  {
+                      Log.LogDebug(
+                          "runOnUiThread failed: " + ex.Message
+                      );
+                  }
+              }
+          
+              private void OpenNativeDialog()
+              {
+                  RefreshRecords();
+          
+                  var text = new StringBuilder();
+          
+                  text.AppendLine(
+                      "Only identifiers exposed by Among Us are shown."
+                  );
+          
+                  text.AppendLine(
+                      "No credentials, tokens, passwords, or privacy bypasses are used."
+                  );
+          
+                  text.AppendLine();
+          
+                  foreach (var record in records)
+                  {
+                      text.AppendLine(
+                          record.Name + " — " +
+                          (
+                              record.Platform.Length == 0
+                                  ? "Unknown platform"
+                                  : record.Platform
+                          )
+                      );
+          
+                      foreach (var identifier in record.Identifiers)
+                      {
+                          text.AppendLine(
+                              "  " +
+                              identifier.Label +
+                              ": " +
+                              identifier.Value
+                          );
+                      }
+          
+                      text.AppendLine();
+                  }
+          
+                  if (records.Count == 0)
+                  {
+                      text.AppendLine(
+                          "No players with readable platform/account data are currently available."
+                      );
+                  }
+          
+                  string message = text.ToString().Trim();
+          
+                  RunNativeUi(() =>
+                  {
+                      var builder =
+                          new AndroidJavaObject(
+                              "android.app.AlertDialog$Builder",
+                              nativeActivity
+                          );
+          
+                      builder.Call(
+                          "setTitle",
+                          "AccountGrabba Android"
+                      );
+          
+                      builder.Call(
+                          "setMessage",
+                          message
+                      );
+          
+                      builder.Call(
+                          "setNegativeButton",
+                          "Close",
+                          null
+                      );
+          
+                      builder.Call(
+                          "setPositiveButton",
+                          "Copy all",
+                          new NativeDialogClick(
+                              () => CopyNativeText(message)
+                          )
+                      );
+          
+                      var dialog =
+                          builder.Call<AndroidJavaObject>("create");
+          
+                      dialog.Call("show");
+                  });
+              }
+          
+              private void CopyNativeText(string value)
+              {
+                  try
+                  {
+                      var clipClass =
+                          new AndroidJavaClass(
+                              "android.content.ClipData"
+                          );
+          
+                      var clip =
+                          clipClass.CallStatic<AndroidJavaObject>(
+                              "newPlainText",
+                              "AccountGrabba",
+                              value
+                          );
+          
+                      var clipboard =
+                          nativeActivity.Call<AndroidJavaObject>(
+                              "getSystemService",
+                              "clipboard"
+                          );
+          
+                      clipboard.Call(
+                          "setPrimaryClip",
+                          clip
+                      );
+          
+                      RunNativeUi(() =>
+                      {
+                          var toastClass =
+                              new AndroidJavaClass(
+                                  "android.widget.Toast"
+                              );
+          
+                          var toast =
+                              toastClass.CallStatic<AndroidJavaObject>(
+                                  "makeText",
+                                  nativeActivity,
+                                  "Copied",
+                                  0
+                              );
+          
+                          toast.Call("show");
+                      });
+                  }
+                  catch (Exception ex)
+                  {
+                      Log.LogWarning(
+                          "Native clipboard failed: " + ex.Message
+                      );
+                  }
+              }
+          
+          '@
+
+          if (-not $text.Contains('private sealed class NativeClick')) {
+            $ensureAnchor = '    private void EnsureStyles()'
+            if (-not $text.Contains($ensureAnchor)) {
+              throw "Could not locate EnsureStyles()."
+            }
+
+            $text = $text.Replace(
+              $ensureAnchor,
+              $nativeMethods.TrimEnd() +
+              [Environment]::NewLine +
+              [Environment]::NewLine +
+              $ensureAnchor
+            )
+          }
+
+          # Remove the nested AccountRecord parameter from the IMGUI details method.
+          # Il2CppInterop warned that this nested type cannot be exposed safely.
+          $text = $text.Replace(
+            'DrawDetails(records[selectedIndex]);',
+            'DrawDetails();'
           )
 
-          # ------------------------------------------------------------
-          # Safety validation.
-          # ------------------------------------------------------------
+          $text = $text.Replace(
+            'private void DrawDetails(AccountRecord record)',
+            'private void DrawDetails()'
+          )
 
-          if (
-              [regex]::IsMatch(
-                  $text,
-                  '(?m)^\s*using\s+var\s+\w+\s*=.*AndroidJava(?:Class|Object)'
-              )
-          ) {
-              throw "AndroidJava using-var declaration remains."
+          $detailsAnchor = @'
+              private void DrawDetails()
+              {
+                  if (GUILayout.Button("← Player list", styles["smallButton"], GUILayout.Height(52f)))
+          '@
+
+          $detailsNew = @'
+              private void DrawDetails()
+              {
+                  if (selectedIndex < 0 || selectedIndex >= records.Count)
+                      return;
+          
+                  AccountRecord record = records[selectedIndex];
+          
+                  if (GUILayout.Button("← Player list", styles["smallButton"], GUILayout.Height(52f)))
+          '@
+
+          if ($text.Contains($detailsAnchor)) {
+            $text = $text.Replace($detailsAnchor, $detailsNew)
           }
 
-          if (
-              [regex]::IsMatch(
-                  $text,
-                  '(?m)^\s*static\s+(?:toast|toastUntil)\s*='
-              )
-          ) {
-              throw "Invalid static toast assignment detected."
+          if ($text -match '(?m)^\s*using\s+var\s+\w+\s*=.*AndroidJava(?:Class|Object)') {
+            throw "AndroidJava using-var declaration remains."
           }
 
-          if (
-              [regex]::IsMatch(
-                  $text,
-                  '(?m)^\s*static\s+(?:toast|toastUntil)\s*\('
-              )
-          ) {
-              throw "Invalid static toast call detected."
+          if ($text.Contains('DrawDetails(records[selectedIndex])')) {
+            throw "Unsupported DrawDetails(AccountRecord) call remains."
           }
 
-          Set-Content `
-            -LiteralPath $source `
-            -Value $text `
-            -Encoding utf8
+          if (-not $text.Contains('AccountGrabba native Android touch button initialized.')) {
+            throw "Native Android UI patch did not apply."
+          }
 
-          Write-Host "AccountGrabba source patch completed."
+          Set-Content -LiteralPath $source -Value $text -Encoding utf8
 
       - name: Validate references
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          dotnet msbuild `
-            $env:ACCOUNTGRABBA_PROJECT `
+          dotnet msbuild $env:ACCOUNTGRABBA_PROJECT `
             /t:Restore `
             /getProperty:TargetFramework `
             /getProperty:AndroidOutDir `
@@ -430,7 +659,7 @@ jobs:
             /nologo
 
           if ($LASTEXITCODE -ne 0) {
-              throw "MSBuild reference validation failed."
+            throw "MSBuild reference validation failed."
           }
 
       - name: Restore
@@ -438,12 +667,10 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
 
-          dotnet restore `
-            $env:ACCOUNTGRABBA_PROJECT `
-            --verbosity minimal
+          dotnet restore $env:ACCOUNTGRABBA_PROJECT --verbosity minimal
 
           if ($LASTEXITCODE -ne 0) {
-              throw "dotnet restore failed."
+            throw "dotnet restore failed."
           }
 
       - name: Build
@@ -451,8 +678,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
 
-          dotnet build `
-            $env:ACCOUNTGRABBA_PROJECT `
+          dotnet build $env:ACCOUNTGRABBA_PROJECT `
             -c Release `
             -f net10.0 `
             --no-restore `
@@ -460,7 +686,7 @@ jobs:
             --verbosity minimal
 
           if ($LASTEXITCODE -ne 0) {
-              throw "AccountGrabba build failed."
+            throw "AccountGrabba build failed."
           }
 
       - name: Verify built DLL
@@ -468,55 +694,43 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
 
-          $dll = Join-Path `
-            $env:ACCOUNTGRABBA_PROJECT_ROOT `
+          $dll = Join-Path $env:ACCOUNTGRABBA_PROJECT_ROOT `
             "bin\Release\net10.0\AccountGrabba.dll"
 
           if (-not (Test-Path -LiteralPath $dll)) {
-              throw "AccountGrabba.dll was not produced."
+            throw "AccountGrabba.dll was not produced."
           }
 
-          $info = Get-Item `
-            -LiteralPath $dll
+          $info = Get-Item -LiteralPath $dll
 
           if ($info.Length -lt 10000) {
-              throw "AccountGrabba.dll is unexpectedly small."
+            throw "AccountGrabba.dll is unexpectedly small."
           }
 
-          Write-Host "Built DLL:"
-          Write-Host $dll
+          Write-Host "Built DLL: $dll"
           Write-Host "Size: $($info.Length) bytes"
 
-          $hash = Get-FileHash `
-            -LiteralPath $dll `
-            -Algorithm SHA256
-
+          $hash = Get-FileHash -LiteralPath $dll -Algorithm SHA256
           Write-Host "SHA256: $($hash.Hash)"
 
           "ACCOUNTGRABBA_DLL=$dll" |
-            Out-File `
-              $env:GITHUB_ENV `
-              -Encoding utf8 `
-              -Append
+            Out-File $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Verify Android output
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
 
-          $outDll = Join-Path `
-            $env:ACCOUNTGRABBA_PROJECT_ROOT `
+          $outDll = Join-Path $env:ACCOUNTGRABBA_PROJECT_ROOT `
             "out\AccountGrabba.dll"
 
           if (-not (Test-Path -LiteralPath $outDll)) {
-              throw "Post-build Android output was not created: $outDll"
+            throw "Post-build Android output was not created: $outDll"
           }
 
-          $info = Get-Item `
-            -LiteralPath $outDll
+          $info = Get-Item -LiteralPath $outDll
 
-          Write-Host "Android output:"
-          Write-Host $outDll
+          Write-Host "Android output: $outDll"
           Write-Host "Size: $($info.Length) bytes"
 
       - name: Upload DLL
