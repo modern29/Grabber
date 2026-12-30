@@ -39,10 +39,8 @@ jobs:
           Write-Host "========================================"
           Write-Host "Installed .NET SDKs"
           Write-Host "========================================"
-
           dotnet --info
           dotnet --list-sdks
-
           Write-Host ""
           Write-Host "dotnet executable:"
           (Get-Command dotnet).Source
@@ -187,29 +185,29 @@ jobs:
           $root = $env:ACCOUNTGRABBA_PROJECT_ROOT
           $props = Join-Path $root 'Directory.Build.props'
 
-          $content = @'
-<Project>
-  <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
-    <LangVersion>preview</LangVersion>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <DefineConstants>$(DefineConstants);ANDROID</DefineConstants>
+          $lines = @(
+            '<Project>'
+            '  <PropertyGroup>'
+            '    <TargetFramework>net10.0</TargetFramework>'
+            '    <LangVersion>preview</LangVersion>'
+            '    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>'
+            '    <DefineConstants>$(DefineConstants);ANDROID</DefineConstants>'
+            '    <AndroidInteropDir>$(MSBuildThisFileDirectory)Others\refs\interop\</AndroidInteropDir>'
+            '    <AndroidBepInExDir>$(MSBuildThisFileDirectory)Others\refs\bepinex\</AndroidBepInExDir>'
+            '    <AndroidOutDir>$(MSBuildThisFileDirectory)Others\out\</AndroidOutDir>'
+            '    <OutputPath>$(AndroidOutDir)</OutputPath>'
+            '    <BaseOutputPath>$(AndroidOutDir)</BaseOutputPath>'
+            '    <GenerateDocumentationFile>false</GenerateDocumentationFile>'
+            '    <Deterministic>true</Deterministic>'
+            '    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>'
+            '  </PropertyGroup>'
+            '</Project>'
+          )
 
-    <AndroidInteropDir>$(MSBuildThisFileDirectory)Others\refs\interop\</AndroidInteropDir>
-    <AndroidBepInExDir>$(MSBuildThisFileDirectory)Others\refs\bepinex\</AndroidBepInExDir>
-    <AndroidOutDir>$(MSBuildThisFileDirectory)Others\out\</AndroidOutDir>
-
-    <OutputPath>$(AndroidOutDir)</OutputPath>
-    <BaseOutputPath>$(AndroidOutDir)</BaseOutputPath>
-
-    <GenerateDocumentationFile>false</GenerateDocumentationFile>
-    <Deterministic>true</Deterministic>
-    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
-  </PropertyGroup>
-</Project>
-'@
-
-          Set-Content -LiteralPath $props -Value $content -Encoding UTF8
+          Set-Content `
+            -LiteralPath $props `
+            -Value ($lines -join [Environment]::NewLine) `
+            -Encoding UTF8
 
           Write-Host "Created Directory.Build.props:"
           Get-Content -LiteralPath $props -Raw
@@ -238,23 +236,23 @@ jobs:
 
           Write-Host "Selected .NET 10 SDK: $net10"
 
-          $json = @"
-{
-  "sdk": {
-    "version": "$net10",
-    "rollForward": "latestPatch",
-    "allowPrerelease": true
-  }
-}
-"@
+          $sdkObject = @{
+            sdk = @{
+              version = $net10
+              rollForward = 'latestPatch'
+              allowPrerelease = $true
+            }
+          }
 
-          Set-Content -LiteralPath $globalJson -Value $json -Encoding UTF8
+          $sdkObject |
+            ConvertTo-Json -Depth 5 |
+            Set-Content -LiteralPath $globalJson -Encoding UTF8
 
           Write-Host ""
           Write-Host "Generated global.json:"
           Get-Content -LiteralPath $globalJson -Raw
 
-      - name: Validate MSBuild TargetFramework before compilation
+      - name: Validate workflow build configuration
         shell: pwsh
         run: |
           Write-Host "========================================"
@@ -264,7 +262,15 @@ jobs:
           Push-Location $env:ACCOUNTGRABBA_PROJECT_ROOT
 
           try {
+            Write-Host "SDK:"
             dotnet --version
+
+            Write-Host ""
+            Write-Host "Project:"
+            Write-Host $env:ACCOUNTGRABBA_PROJECT
+
+            Write-Host ""
+            Write-Host "TargetFramework evaluation:"
 
             dotnet msbuild `
               $env:ACCOUNTGRABBA_PROJECT `
