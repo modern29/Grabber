@@ -175,6 +175,141 @@ jobs:
 
           Write-Host "Android references copied."
 
+      - name: Patch AccountGrabba for Android Unity interop
+        shell: pwsh
+        run: |
+          Write-Host "========================================"
+          Write-Host "Patching AccountGrabba Android source"
+          Write-Host "========================================"
+
+          $source = Join-Path $env:ACCOUNTGRABBA_PROJECT_ROOT 'AccountGrabbaPlugin.cs'
+
+          if (-not (Test-Path $source -PathType Leaf)) {
+            throw "AccountGrabbaPlugin.cs was not found: $source"
+          }
+
+          $text = Get-Content -LiteralPath $source -Raw
+
+          #
+          # FIX 1:
+          # The Android Unity interop RectOffset binding does not expose
+          # the normal four-argument constructor.
+          #
+          # Convert:
+          #   new RectOffset(a, b, c, d)
+          #
+          # into:
+          #   new RectOffset { left = a, right = b, top = c, bottom = d }
+          #
+          $rectPattern = 'new\s+RectOffset\s*\(\s*([^,\(\)]+)\s*,\s*([^,\(\)]+)\s*,\s*([^,\(\)]+)\s*,\s*([^\(\)]+)\s*\)'
+
+          $rectMatches = [regex]::Matches($text, $rectPattern)
+
+          Write-Host "RectOffset four-argument constructors found: $($rectMatches.Count)"
+
+          $text = [regex]::Replace(
+            $text,
+            $rectPattern,
+            'new RectOffset { left = $1, right = $2, top = $3, bottom = $4 }'
+          )
+
+          #
+          # FIX 2:
+          # AndroidJavaClass / AndroidJavaObject in this generated
+          # Android interop do not implement IDisposable.
+          #
+          # Keep the existing scope braces, but remove the using keyword.
+          #
+          $javaUsingPattern = 'using\s*\(\s*((?:var|[A-Za-z_][A-Za-z0-9_<>,\.\[\]]*)\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*new\s+AndroidJava(?:Class|Object)\s*\([^;\r\n]*\))\s*\)'
+
+          $javaUsingMatches = [regex]::Matches($text, $javaUsingPattern)
+
+          Write-Host "AndroidJava using declarations found: $($javaUsingMatches.Count)"
+
+          $text = [regex]::Replace(
+            $text,
+            $javaUsingPattern,
+            '$1'
+          )
+
+          #
+          # FIX 3:
+          # The toast helper is invoked from static code, but toast and
+          # toastUntil were instance fields.
+          #
+          # Make existing field declarations static without touching
+          # local variables or method parameters.
+          #
+          $toastPattern = '(?m)^(\s*)(public|private|protected|internal)\s+(?!static\s+)([^\r\n;]*\btoast\s*;)'
+          $toastUntilPattern = '(?m)^(\s*)(public|private|protected|internal)\s+(?!static\s+)([^\r\n;]*\btoastUntil\s*;)'
+
+          $toastMatches = [regex]::Matches($text, $toastPattern)
+          $toastUntilMatches = [regex]::Matches($text, $toastUntilPattern)
+
+          Write-Host "toast instance fields found: $($toastMatches.Count)"
+          Write-Host "toastUntil instance fields found: $($toastUntilMatches.Count)"
+
+          $text = [regex]::Replace(
+            $text,
+            $toastPattern,
+            '$1$2 static $3'
+          )
+
+          $text = [regex]::Replace(
+            $text,
+            $toastUntilPattern,
+            '$1$2 static $3'
+          )
+
+          Set-Content `
+            -LiteralPath $source `
+            -Value $text `
+            -Encoding UTF8
+
+          Write-Host ""
+          Write-Host "===== Patched source diagnostics ====="
+
+          $remainingRect = [regex]::Matches(
+            $text,
+            'new\s+RectOffset\s*\([^,\(\)]+,[^,\(\)]+,[^,\(\)]+,[^\(\)]+\)'
+          ).Count
+
+          $remainingJavaUsing = [regex]::Matches(
+            $text,
+            'using\s*\(\s*(?:var|[A-Za-z_][A-Za-z0-9_<>,\.\[\]]*)\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*new\s+AndroidJava(?:Class|Object)'
+          ).Count
+
+          Write-Host "Remaining four-argument RectOffset calls: $remainingRect"
+          Write-Host "Remaining AndroidJava using declarations: $remainingJavaUsing"
+
+          if ($remainingRect -ne 0) {
+            throw "A four-argument RectOffset constructor remains."
+          }
+
+          if ($remainingJavaUsing -ne 0) {
+            throw "An AndroidJavaClass/AndroidJavaObject using declaration remains."
+          }
+
+          Write-Host ""
+          Write-Host "===== Relevant source lines ====="
+
+          $lines = Get-Content -LiteralPath $source
+
+          foreach ($n in 215..235) {
+            if ($n -le $lines.Count) {
+              Write-Host ("{0}: {1}" -f $n, $lines[$n - 1])
+            }
+          }
+
+          foreach ($n in 855..885) {
+            if ($n -le $lines.Count) {
+              Write-Host ("{0}: {1}" -f $n, $lines[$n - 1])
+            }
+          }
+
+          Write-Host ""
+          Write-Host "AccountGrabba Android source patch completed."
+
       - name: Create Android build configuration
         shell: pwsh
         run: |
