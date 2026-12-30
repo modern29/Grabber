@@ -62,7 +62,6 @@ jobs:
           }
 
           New-Item -ItemType Directory -Path $root -Force | Out-Null
-
           Expand-Archive -Path $zip -DestinationPath $root -Force
 
           Write-Host "Extracted project:"
@@ -84,13 +83,6 @@ jobs:
 
           if ($projects.Count -eq 0) {
             throw "AccountGrabba.Android.csproj was not found."
-          }
-
-          if ($projects.Count -gt 1) {
-            Write-Host "Multiple AccountGrabba projects found:"
-            $projects | ForEach-Object {
-              Write-Host $_.FullName
-            }
           }
 
           $project = $projects[0]
@@ -144,12 +136,7 @@ jobs:
 
       - name: Verify downloaded Android references
         shell: pwsh
-        working-directory: _hydraplus
         run: |
-          Write-Host "========================================"
-          Write-Host "Hydraplus Android reference directories"
-          Write-Host "========================================"
-
           $interop = Join-Path $env:GITHUB_WORKSPACE '_hydraplus/Others/refs/interop'
           $bepinex = Join-Path $env:GITHUB_WORKSPACE '_hydraplus/Others/refs/bepinex'
 
@@ -176,22 +163,19 @@ jobs:
           $srcInterop = Join-Path $env:GITHUB_WORKSPACE '_hydraplus/Others/refs/interop'
           $srcBepInEx = Join-Path $env:GITHUB_WORKSPACE '_hydraplus/Others/refs/bepinex'
 
-          $dstInterop = $env:ACCOUNTGRABBA_INTEROP
-          $dstBepInEx = $env:ACCOUNTGRABBA_BEPINEX
-
-          New-Item -ItemType Directory -Path $dstInterop -Force | Out-Null
-          New-Item -ItemType Directory -Path $dstBepInEx -Force | Out-Null
+          New-Item -ItemType Directory -Path $env:ACCOUNTGRABBA_INTEROP -Force | Out-Null
+          New-Item -ItemType Directory -Path $env:ACCOUNTGRABBA_BEPINEX -Force | Out-Null
           New-Item -ItemType Directory -Path $env:ACCOUNTGRABBA_OUT -Force | Out-Null
 
           Copy-Item `
             -Path (Join-Path $srcInterop '*') `
-            -Destination $dstInterop `
+            -Destination $env:ACCOUNTGRABBA_INTEROP `
             -Recurse `
             -Force
 
           Copy-Item `
             -Path (Join-Path $srcBepInEx '*') `
-            -Destination $dstBepInEx `
+            -Destination $env:ACCOUNTGRABBA_BEPINEX `
             -Recurse `
             -Force
 
@@ -203,21 +187,13 @@ jobs:
           $root = $env:ACCOUNTGRABBA_PROJECT_ROOT
           $props = Join-Path $root 'Directory.Build.props'
 
-          Write-Host "Creating:"
-          Write-Host $props
-
-          @'
+          $content = @'
 <Project>
-
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <LangVersion>preview</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-
-    <DefineConstants>
-      $(DefineConstants);
-      ANDROID
-    </DefineConstants>
+    <DefineConstants>$(DefineConstants);ANDROID</DefineConstants>
 
     <AndroidInteropDir>$(MSBuildThisFileDirectory)Others\refs\interop\</AndroidInteropDir>
     <AndroidBepInExDir>$(MSBuildThisFileDirectory)Others\refs\bepinex\</AndroidBepInExDir>
@@ -230,16 +206,12 @@ jobs:
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
   </PropertyGroup>
-
-  <ItemGroup Condition="Exists('$(AndroidInteropDir)')">
-    <Reference Include="@(AndroidInteropReferences)" />
-  </ItemGroup>
-
 </Project>
-'@ | Set-Content -LiteralPath $props -Encoding UTF8
+'@
 
-          Write-Host ""
-          Write-Host "===== Generated Directory.Build.props ====="
+          Set-Content -LiteralPath $props -Value $content -Encoding UTF8
+
+          Write-Host "Created Directory.Build.props:"
           Get-Content -LiteralPath $props -Raw
 
       - name: Create SDK pin
@@ -248,7 +220,6 @@ jobs:
           $root = $env:ACCOUNTGRABBA_PROJECT_ROOT
           $globalJson = Join-Path $root 'global.json'
 
-          # Select an installed .NET 10 SDK if available.
           $sdks = @(dotnet --list-sdks)
 
           $net10 = $sdks |
@@ -267,18 +238,20 @@ jobs:
 
           Write-Host "Selected .NET 10 SDK: $net10"
 
-          @"
-          {
-            "sdk": {
-              "version": "$net10",
-              "rollForward": "latestPatch",
-              "allowPrerelease": true
-            }
-          }
-          "@ | Set-Content -LiteralPath $globalJson -Encoding UTF8
+          $json = @"
+{
+  "sdk": {
+    "version": "$net10",
+    "rollForward": "latestPatch",
+    "allowPrerelease": true
+  }
+}
+"@
+
+          Set-Content -LiteralPath $globalJson -Value $json -Encoding UTF8
 
           Write-Host ""
-          Write-Host "===== Generated global.json ====="
+          Write-Host "Generated global.json:"
           Get-Content -LiteralPath $globalJson -Raw
 
       - name: Validate MSBuild TargetFramework before compilation
@@ -293,18 +266,10 @@ jobs:
           try {
             dotnet --version
 
-            Write-Host ""
-            Write-Host "Evaluating project TargetFramework..."
-
-            $msbuild = @(
-              'msbuild',
-              $env:ACCOUNTGRABBA_PROJECT,
-              '/getProperty:TargetFramework',
-              '/getProperty:TargetFrameworks',
-              '/getProperty:OutputPath'
-            )
-
-            & dotnet @msbuild
+            dotnet msbuild `
+              $env:ACCOUNTGRABBA_PROJECT `
+              /getProperty:TargetFramework `
+              /getProperty:OutputPath
 
             if ($LASTEXITCODE -ne 0) {
               throw "MSBuild property evaluation failed."
@@ -321,25 +286,6 @@ jobs:
           Write-Host "Building AccountGrabba Android DLL"
           Write-Host "========================================"
 
-          Write-Host ""
-          Write-Host "Project:"
-          Write-Host $env:ACCOUNTGRABBA_PROJECT
-
-          Write-Host ""
-          Write-Host "Target framework: net10.0"
-
-          Write-Host ""
-          Write-Host "Interop:"
-          Write-Host $env:ACCOUNTGRABBA_INTEROP
-
-          Write-Host ""
-          Write-Host "BepInEx:"
-          Write-Host $env:ACCOUNTGRABBA_BEPINEX
-
-          Write-Host ""
-          Write-Host "Output:"
-          Write-Host $env:ACCOUNTGRABBA_OUT
-
           Push-Location $env:ACCOUNTGRABBA_PROJECT_ROOT
 
           try {
@@ -355,8 +301,7 @@ jobs:
               -p:AndroidBepInExDir="$env:ACCOUNTGRABBA_BEPINEX\" `
               -p:AndroidOutDir="$env:ACCOUNTGRABBA_OUT\" `
               -p:OutputPath="$env:ACCOUNTGRABBA_OUT\" `
-              -p:ContinuousIntegrationBuild=true `
-              --no-restore
+              -p:ContinuousIntegrationBuild=true
 
             if ($LASTEXITCODE -ne 0) {
               throw "AccountGrabba Android build failed."
@@ -399,9 +344,6 @@ jobs:
           $expected = Join-Path $env:ACCOUNTGRABBA_OUT 'AccountGrabba.dll'
 
           if ($dll.FullName -ne $expected) {
-            Write-Host "Copying selected DLL to expected output:"
-            Write-Host $expected
-
             New-Item -ItemType Directory -Path $env:ACCOUNTGRABBA_OUT -Force | Out-Null
             Copy-Item -LiteralPath $dll.FullName -Destination $expected -Force
           }
