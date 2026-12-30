@@ -1,145 +1,650 @@
-- name: Patch AccountGrabba for Android Unity interop
+
+name: AccountGrabba Android ARM64 DLL
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/Grabba.yml"
+      - ".github/workflows/AccountGrabba-Android-Project.zip"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout Grabber
+        uses: actions/checkout@v5
+
+      - name: Checkout Hydraplus build infrastructure
+        uses: actions/checkout@v5
+        with:
+          repository: modern29/Hydraplus
+          path: hydraplus
+          fetch-depth: 1
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Show workspace
+        shell: pwsh
+        run: |
+          Write-Host "Workspace: $env:GITHUB_WORKSPACE"
+          Write-Host "Runner temp: $env:RUNNER_TEMP"
+
+          Write-Host ""
+          Write-Host "Repository files:"
+          Get-ChildItem -Path $env:GITHUB_WORKSPACE -Force | Format-Table Name, FullName
+
+          Write-Host ""
+          Write-Host "Workflow payload:"
+          Get-ChildItem -Path (Join-Path $env:GITHUB_WORKSPACE ".github\workflows") -Force |
+            Format-Table Name, Length
+
+      - name: Extract AccountGrabba Android project
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:GITHUB_WORKSPACE ".github\workflows\AccountGrabba-Android-Project.zip"
+          $root = Join-Path $env:RUNNER_TEMP "AccountGrabbaProject"
+
+          if (-not (Test-Path $zip -PathType Leaf)) {
+            throw "AccountGrabba Android ZIP was not found: $zip"
+          }
+
+          if (Test-Path $root) {
+            Remove-Item -Recurse -Force $root
+          }
+
+          New-Item -ItemType Directory -Force $root | Out-Null
+
+          Expand-Archive `
+            -LiteralPath $zip `
+            -DestinationPath $root `
+            -Force
+
+          Write-Host "Extracted project:"
+          Get-ChildItem -Path $root -Recurse -File |
+            Select-Object FullName, Length |
+            Format-Table -AutoSize
+
+      - name: Locate AccountGrabba project
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "AccountGrabbaProject"
+
+          $projects = @(
+            Get-ChildItem `
+              -Path $root `
+              -Recurse `
+              -Filter "*.csproj" `
+              -File
+          )
+
+          if ($projects.Count -eq 0) {
+            throw "No .csproj file was found inside $root"
+          }
+
+          if ($projects.Count -gt 1) {
+            Write-Host "Multiple project files found:"
+            $projects | ForEach-Object { Write-Host $_.FullName }
+
+            $project = $projects |
+              Where-Object { $_.Name -eq "AccountGrabba.Android.csproj" } |
+              Select-Object -First 1
+
+            if (-not $project) {
+              $project = $projects | Select-Object -First 1
+            }
+          }
+          else {
+            $project = $projects[0]
+          }
+
+          $projectRoot = $project.Directory.FullName
+
+          "ACCOUNTGRABBA_PROJECT=$($project.FullName)" |
+            Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          "ACCOUNTGRABBA_PROJECT_ROOT=$projectRoot" |
+            Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          Write-Host "Project: $($project.FullName)"
+          Write-Host "Project root: $projectRoot"
+
+      - name: Prepare Hydraplus Android references
+        shell: pwsh
+        run: |
+          Write-Host "========================================"
+          Write-Host "Preparing Android build references"
+          Write-Host "========================================"
+
+          $hydra = Join-Path $env:GITHUB_WORKSPACE "hydraplus"
+          $getBuildFiles = Join-Path $hydra "tools\get-build-files.ps1"
+
+          if (-not (Test-Path $getBuildFiles -PathType Leaf)) {
+            throw "Hydraplus build helper was not found: $getBuildFiles"
+          }
+
+          Push-Location $hydra
+
+          try {
+            & pwsh -NoLogo -NoProfile -File $getBuildFiles -Force
+
+            if ($LASTEXITCODE -ne 0) {
+              throw "Hydraplus get-build-files.ps1 failed with exit code $LASTEXITCODE"
+            }
+          }
+          finally {
+            Pop-Location
+          }
+
+          $hydraInterop = Join-Path $hydra "Others\refs\interop"
+          $hydraBepInEx = Join-Path $hydra "Others\refs\bepinex"
+
+          if (-not (Test-Path $hydraInterop -PathType Container)) {
+            throw "Hydraplus interop reference directory missing: $hydraInterop"
+          }
+
+          if (-not (Test-Path $hydraBepInEx -PathType Container)) {
+            throw "Hydraplus BepInEx reference directory missing: $hydraBepInEx"
+          }
+
+          Write-Host ""
+          Write-Host "Interop DLL count:"
+          (Get-ChildItem $hydraInterop -Filter "*.dll" -File).Count
+
+          Write-Host ""
+          Write-Host "BepInEx DLL count:"
+          (Get-ChildItem $hydraBepInEx -Filter "*.dll" -File).Count
+
+      - name: Copy Android references into AccountGrabba project
+        shell: pwsh
+        run: |
+          $projectRoot = $env:ACCOUNTGRABBA_PROJECT_ROOT
+          $hydra = Join-Path $env:GITHUB_WORKSPACE "hydraplus"
+
+          $hydraInterop = Join-Path $hydra "Others\refs\interop"
+          $hydraBepInEx = Join-Path $hydra "Others\refs\bepinex"
+
+          $interop = Join-Path $projectRoot "refs\interop"
+          $bepinex = Join-Path $projectRoot "refs\bepinex"
+
+          New-Item -ItemType Directory -Force $interop | Out-Null
+          New-Item -ItemType Directory -Force $bepinex | Out-Null
+
+          Copy-Item `
+            -Path (Join-Path $hydraInterop "*.dll") `
+            -Destination $interop `
+            -Force
+
+          Copy-Item `
+            -Path (Join-Path $hydraBepInEx "*.dll") `
+            -Destination $bepinex `
+            -Force
+
+          Write-Host ""
+          Write-Host "AccountGrabba interop references:"
+          Get-ChildItem $interop -Filter "*.dll" -File |
+            Sort-Object Name |
+            Select-Object Name, Length |
+            Format-Table -AutoSize
+
+          Write-Host ""
+          Write-Host "AccountGrabba BepInEx references:"
+          Get-ChildItem $bepinex -Filter "*.dll" -File |
+            Sort-Object Name |
+            Select-Object Name, Length |
+            Format-Table -AutoSize
+
+      - name: Create local Android Directory.Build.props
+        shell: pwsh
+        run: |
+          $projectRoot = $env:ACCOUNTGRABBA_PROJECT_ROOT
+          $propsPath = Join-Path $projectRoot "Directory.Build.props"
+
+          $props = @(
+            '<Project>'
+            '  <PropertyGroup>'
+            '    <TargetFramework>net10.0</TargetFramework>'
+            '    <LangVersion>preview</LangVersion>'
+            '    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>'
+            '    <DefineConstants>$(DefineConstants);ANDROID</DefineConstants>'
+            '    <Deterministic>true</Deterministic>'
+            '    <NoWarn>$(NoWarn);CA2255</NoWarn>'
+            '  </PropertyGroup>'
+            ''
+            '  <PropertyGroup>'
+            '    <AndroidInteropDir>$(MSBuildThisFileDirectory)refs\interop\</AndroidInteropDir>'
+            '    <AndroidBepInExDir>$(MSBuildThisFileDirectory)refs\bepinex\</AndroidBepInExDir>'
+            '  </PropertyGroup>'
+            ''
+            '  <ItemGroup>'
+            '    <AndroidGameDll Include="$(AndroidInteropDir)*.dll" Exclude="$(AndroidInteropDir)Il2CppInterop.*.dll;$(AndroidInteropDir)Sentry*.dll;$(AndroidInteropDir)io.sentry*.dll" />'
+            '    <AndroidCoreDll Include="$(AndroidBepInExDir)*.dll" />'
+            '    <Reference Include="@(AndroidGameDll);@(AndroidCoreDll)" Private="false" />'
+            '  </ItemGroup>'
+            '</Project>'
+          )
+
+          Set-Content `
+            -LiteralPath $propsPath `
+            -Value ($props -join [Environment]::NewLine) `
+            -Encoding UTF8
+
+          Write-Host "Created: $propsPath"
+          Get-Content $propsPath
+
+      - name: Create .NET global.json
+        shell: pwsh
+        run: |
+          $projectRoot = $env:ACCOUNTGRABBA_PROJECT_ROOT
+          $globalJson = Join-Path $projectRoot "global.json"
+
+          $data = @{
+            sdk = @{
+              version = "10.0.100"
+              rollForward = "latestFeature"
+              allowPrerelease = $true
+            }
+          }
+
+          $json = $data | ConvertTo-Json -Depth 4
+
+          Set-Content `
+            -LiteralPath $globalJson `
+            -Value $json `
+            -Encoding UTF8
+
+          Write-Host "Created: $globalJson"
+          Get-Content $globalJson
+
+      - name: Inspect AccountGrabba project
+        shell: pwsh
+        run: |
+          Write-Host "========================================"
+          Write-Host "AccountGrabba project"
+          Write-Host "========================================"
+
+          Get-Content $env:ACCOUNTGRABBA_PROJECT
+
+          Write-Host ""
+          Write-Host "Directory.Build.props:"
+          Get-Content (Join-Path $env:ACCOUNTGRABBA_PROJECT_ROOT "Directory.Build.props")
+
+      - name: Verify MSBuild references
+        shell: pwsh
+        run: |
+          Push-Location $env:ACCOUNTGRABBA_PROJECT_ROOT
+
+          try {
+            Write-Host "Evaluating MSBuild Reference items..."
+
+            dotnet msbuild `
+              $env:ACCOUNTGRABBA_PROJECT `
+              /getProperty:TargetFramework `
+              /getProperty:DefineConstants `
+              /getItem:Reference `
+              /nologo
+          }
+          finally {
+            Pop-Location
+          }
+
+      - name: Patch AccountGrabba for Android Unity interop
         shell: pwsh
         run: |
           Write-Host "========================================"
           Write-Host "Patching AccountGrabba Android source"
           Write-Host "========================================"
 
-          $source = Join-Path $env:ACCOUNTGRABBA_PROJECT_ROOT 'AccountGrabbaPlugin.cs'
+          $source = Join-Path $env:ACCOUNTGRABBA_PROJECT_ROOT "AccountGrabbaPlugin.cs"
 
           if (-not (Test-Path $source -PathType Leaf)) {
             throw "AccountGrabbaPlugin.cs was not found: $source"
           }
 
-          $text = Get-Content -LiteralPath $source -Raw
-
-          #
-          # RectOffset compatibility
-          #
-          $rectPattern = 'new\s+RectOffset\s*\(\s*([^,\(\)]+)\s*,\s*([^,\(\)]+)\s*,\s*([^,\(\)]+)\s*,\s*([^\(\)]+)\s*\)'
-
-          $text = [regex]::Replace(
-            $text,
-            $rectPattern,
-            'new RectOffset { left = $1, right = $2, top = $3, bottom = $4 }'
+          $lines = [System.Collections.Generic.List[string]](
+            [string[]](Get-Content -LiteralPath $source)
           )
 
           #
-          # AndroidJavaClass / AndroidJavaObject do not implement
-          # IDisposable in this Android interop build.
+          # 1. RectOffset compatibility.
           #
-          # Remove ALL using declarations whose expression creates
-          # an AndroidJavaClass or AndroidJavaObject.
-          #
+          for ($i = 0; $i -lt $lines.Count; $i++) {
+            $line = $lines[$i]
 
-          # Handles:
-          # using (var x = new AndroidJavaClass(...))
-          # using (AndroidJavaClass x = new AndroidJavaClass(...))
-          # using (var x = new AndroidJavaObject(...))
-          # using (AndroidJavaObject x = new AndroidJavaObject(...))
-          #
-          # We deliberately replace ONLY the "using (" portion with "(".
-          # This preserves the existing scope/body.
-          #
-
-          $javaUsingPattern = '(?m)(using\s*)\(\s*((?:var|AndroidJavaClass|AndroidJavaObject)\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*new\s+AndroidJava(?:Class|Object)\s*\()'
-
-          $matches = [regex]::Matches($text, $javaUsingPattern)
-
-          Write-Host "AndroidJava using declarations found: $($matches.Count)"
-
-          $text = [regex]::Replace(
-            $text,
-            $javaUsingPattern,
-            '$2'
-          )
+            $lines[$i] = [regex]::Replace(
+              $line,
+              'new\s+RectOffset\s*\(\s*([^,\(\)]+)\s*,\s*([^,\(\)]+)\s*,\s*([^,\(\)]+)\s*,\s*([^\(\)]+)\s*\)',
+              'new RectOffset { left = $1, right = $2, top = $3, bottom = $4 }'
+            )
+          }
 
           #
-          # The replacement above removes the entire using wrapper
-          # while retaining the constructor expression. The original
-          # body remains valid only if the matching closing parenthesis
-          # is removed too, so handle the exact Android helper block
-          # separately below.
+          # 2. AndroidJavaClass / AndroidJavaObject compatibility.
+          #
+          # These Unity Android interop wrappers are not IDisposable in
+          # this build, so C# using-statements are illegal.
+          #
+          # Convert one-line Java using declarations into ordinary
+          # declarations. This also handles chained using statements:
+          #
+          # using (AndroidJavaClass a = ...)
+          # using (AndroidJavaObject b = ...)
+          # {
+          # }
+          #
+          # becomes:
+          #
+          # AndroidJavaClass a = ...;
+          # AndroidJavaObject b = ...;
+          # {
+          # }
           #
 
-          # Restore/normalize the known Android clipboard helper block
-          # by replacing its using statements with plain declarations.
+          $convertedJavaUsings = 0
+
+          for ($i = 0; $i -lt $lines.Count; $i++) {
+            $line = $lines[$i]
+
+            $match = [regex]::Match(
+              $line,
+              '^(?<indent>\s*)using\s*\(\s*(?<type>AndroidJavaClass|AndroidJavaObject)\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?<expr>.+)\s*\)\s*$'
+            )
+
+            if ($match.Success) {
+              $indent = $match.Groups["indent"].Value
+              $type = $match.Groups["type"].Value
+              $name = $match.Groups["name"].Value
+              $expr = $match.Groups["expr"].Value
+
+              $lines[$i] = "$indent$type $name = $expr;"
+              $convertedJavaUsings++
+              continue
+            }
+
+            $match = [regex]::Match(
+              $line,
+              '^(?<indent>\s*)using\s*\(\s*var\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?<expr>.+AndroidJava(?:Class|Object).*)\)\s*$'
+            )
+
+            if ($match.Success) {
+              $indent = $match.Groups["indent"].Value
+              $name = $match.Groups["name"].Value
+              $expr = $match.Groups["expr"].Value
+
+              $lines[$i] = "$indent`var $name = $expr;"
+              $convertedJavaUsings++
+              continue
+            }
+          }
+
+          Write-Host "Converted AndroidJava using declarations: $convertedJavaUsings"
+
           #
-          # This is intentionally based on the actual declaration type,
-          # not line numbers.
+          # 3. Make toast fields static.
           #
-
-          $text = $text -replace `
-            'using\s*\(\s*AndroidJavaClass\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*new\s+AndroidJavaClass\s*\(([^;]+)\)\s*\)', `
-            'AndroidJavaClass $1 = new AndroidJavaClass($2)'
-
-          $text = $text -replace `
-            'using\s*\(\s*AndroidJavaObject\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*new\s+AndroidJavaObject\s*\(([^;]+)\)\s*\)', `
-            'AndroidJavaObject $1 = new AndroidJavaObject($2)'
-
-          $text = $text -replace `
-            'using\s*\(\s*var\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*new\s+AndroidJavaClass\s*\(([^;]+)\)\s*\)', `
-            'var $1 = new AndroidJavaClass($2)'
-
-          $text = $text -replace `
-            'using\s*\(\s*var\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*new\s+AndroidJavaObject\s*\(([^;]+)\)\s*\)', `
-            'var $1 = new AndroidJavaObject($2)'
-
+          # The Android helper methods access these fields statically.
           #
-          # Make toast fields static because the Android helper methods
-          # reference them from static context.
-          #
-          $text = [regex]::Replace(
-            $text,
-            '(?m)^(\s*)(public|private|protected|internal)\s+(?!static\s+)([^\r\n;]*\btoast\s*;)',
-            '$1$2 static $3'
-          )
+          for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match '^\s*(public|private|protected|internal)\s+(?!static\b)([^;]*\btoast\s*;)\s*$') {
+              $lines[$i] = [regex]::Replace(
+                $lines[$i],
+                '^(\s*)(public|private|protected|internal)\s+',
+                '$1$2 static '
+              )
+            }
 
-          $text = [regex]::Replace(
-            $text,
-            '(?m)^(\s*)(public|private|protected|internal)\s+(?!static\s+)([^\r\n;]*\btoastUntil\s*;)',
-            '$1$2 static $3'
-          )
+            if ($lines[$i] -match '^\s*(public|private|protected|internal)\s+(?!static\b)([^;]*\btoastUntil\s*;)\s*$') {
+              $lines[$i] = [regex]::Replace(
+                $lines[$i],
+                '^(\s*)(public|private|protected|internal)\s+',
+                '$1$2 static '
+              )
+            }
+          }
+
+          $newText = $lines -join [Environment]::NewLine
 
           Set-Content `
             -LiteralPath $source `
-            -Value $text `
+            -Value $newText `
             -Encoding UTF8
 
-          #
-          # HARD VALIDATION
-          #
+          Write-Host ""
+          Write-Host "========================================"
+          Write-Host "Post-patch validation"
+          Write-Host "========================================"
+
           $remaining = [regex]::Matches(
-            $text,
-            'using\s*\(\s*(?:var|AndroidJavaClass|AndroidJavaObject)\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*new\s+AndroidJava(?:Class|Object)'
+            $newText,
+            '(?m)^\s*using\s*\(\s*(?:AndroidJavaClass|AndroidJavaObject)\s+[A-Za-z_][A-Za-z0-9_]*\s*='
           )
 
-          Write-Host ""
-          Write-Host "Remaining AndroidJava using declarations: $($remaining.Count)"
+          Write-Host "Remaining AndroidJavaClass/Object using declarations: $($remaining.Count)"
 
           if ($remaining.Count -ne 0) {
             Write-Host ""
-            Write-Host "Remaining declarations:"
+            Write-Host "OFFENDING LINES:"
             foreach ($m in $remaining) {
               Write-Host $m.Value
             }
 
-            throw "AndroidJavaClass/AndroidJavaObject using declaration remains."
+            throw "AndroidJavaClass/AndroidJavaObject using declaration remains after patch."
+          }
+
+          $toastInstance = [regex]::Matches(
+            $newText,
+            '(?m)^\s*(?:public|private|protected|internal)\s+(?!static\b)[^;\r\n]*\btoast\s*;'
+          )
+
+          $toastUntilInstance = [regex]::Matches(
+            $newText,
+            '(?m)^\s*(?:public|private|protected|internal)\s+(?!static\b)[^;\r\n]*\btoastUntil\s*;'
+          )
+
+          Write-Host "Remaining non-static toast fields: $($toastInstance.Count)"
+          Write-Host "Remaining non-static toastUntil fields: $($toastUntilInstance.Count)"
+
+          if ($toastInstance.Count -ne 0) {
+            throw "A non-static toast field remains."
+          }
+
+          if ($toastUntilInstance.Count -ne 0) {
+            throw "A non-static toastUntil field remains."
           }
 
           Write-Host ""
-          Write-Host "Android Unity interop patch completed."
+          Write-Host "AccountGrabba Android source patch completed successfully."
 
-One correction: don't use that patch blindly if the previous workflow has already been modified multiple times. The safest approach is actually to make the workflow fail-safe by directly targeting the block around line 865 instead of doing increasingly broad regex replacements.
+          Write-Host ""
+          Write-Host "Lines around former Android clipboard helper:"
+          $all = Get-Content -LiteralPath $source
 
-Your current error is:
+          $start = [Math]::Max(0, $all.Count - 40)
+          for ($i = $start; $i -lt $all.Count; $i++) {
+            Write-Host ("{0,5}: {1}" -f ($i + 1), $all[$i])
+          }
 
-AccountGrabbaPlugin.cs(865,13)
-CS1674: 'AndroidJavaClass':
-type used in a using statement must implement 'System.IDisposable'
+      - name: Build AccountGrabba Android DLL
+        shell: pwsh
+        run: |
+          Write-Host "========================================"
+          Write-Host "Building AccountGrabba Android DLL"
+          Write-Host "========================================"
 
-So the next run should specifically prove:
+          Push-Location $env:ACCOUNTGRABBA_PROJECT_ROOT
 
-Remaining AndroidJava using declarations: 0
+          try {
+            dotnet build `
+              $env:ACCOUNTGRABBA_PROJECT `
+              -c Release `
+              -f net10.0 `
+              --no-restore `
+              /p:Android=true `
+              /p:Deterministic=true `
+              /p:ContinuousIntegrationBuild=true
 
-If it then gives a syntax error around lines 865–875, send that output too—the remaining issue would be the scope/braces of that helper block, not the Android references.
+            if ($LASTEXITCODE -ne 0) {
+              throw "dotnet build failed with exit code $LASTEXITCODE"
+            }
+          }
+          finally {
+            Pop-Location
+          }
+
+      - name: Verify AccountGrabba DLL
+        shell: pwsh
+        run: |
+          Write-Host "========================================"
+          Write-Host "Finding built AccountGrabba.dll"
+          Write-Host "========================================"
+
+          $projectRoot = $env:ACCOUNTGRABBA_PROJECT_ROOT
+
+          $dlls = @(
+            Get-ChildItem `
+              -Path $projectRoot `
+              -Recurse `
+              -Filter "AccountGrabba.dll" `
+              -File |
+            Where-Object {
+              $_.FullName -match "\\bin\\Release\\net10\.0\\"
+            }
+          )
+
+          if ($dlls.Count -eq 0) {
+            Write-Host ""
+            Write-Host "All DLLs under bin:"
+            Get-ChildItem `
+              -Path (Join-Path $projectRoot "bin") `
+              -Recurse `
+              -Filter "*.dll" `
+              -File |
+            Select-Object FullName, Length |
+            Format-Table -AutoSize
+
+            throw "AccountGrabba.dll was not produced."
+          }
+
+          $dll = $dlls |
+            Sort-Object LastWriteTimeUtc -Descending |
+            Select-Object -First 1
+
+          if ($dll.Length -le 0) {
+            throw "AccountGrabba.dll is empty."
+          }
+
+          "ACCOUNTGRABBA_DLL=$($dll.FullName)" |
+            Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          Write-Host ""
+          Write-Host "Built DLL:"
+          Write-Host $dll.FullName
+          Write-Host "Size: $($dll.Length) bytes"
+
+      - name: Inspect built assembly
+        shell: pwsh
+        run: |
+          $dll = $env:ACCOUNTGRABBA_DLL
+
+          if (-not (Test-Path $dll -PathType Leaf)) {
+            throw "Built DLL path does not exist: $dll"
+          }
+
+          Write-Host "Assembly metadata:"
+          dotnet --info
+
+          Write-Host ""
+          Write-Host "DLL:"
+          Get-Item $dll |
+            Select-Object FullName, Length, LastWriteTimeUtc |
+            Format-List
+
+      - name: Stage release artifact
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:GITHUB_WORKSPACE "release"
+
+          if (Test-Path $stage) {
+            Remove-Item -Recurse -Force $stage
+          }
+
+          New-Item -ItemType Directory -Force $stage | Out-Null
+
+          Copy-Item `
+            -LiteralPath $env:ACCOUNTGRABBA_DLL `
+            -Destination (Join-Path $stage "AccountGrabba.dll") `
+            -Force
+
+          @"
+          AccountGrabba Android ARM64-compatible managed DLL
+
+          Target:
+            net10.0
+            Android / BepInEx IL2CPP
+            ARM64 runtime environment
+
+          Build:
+            GitHub Actions
+            Hydraplus Android reference set
+            FusionCore/BepInEx Android references
+
+          This artifact is the managed AccountGrabba plugin DLL only.
+          "@ | Set-Content `
+            -LiteralPath (Join-Path $stage "BUILD-INFO.txt") `
+            -Encoding UTF8
+
+          Get-ChildItem $stage |
+            Select-Object Name, Length |
+            Format-Table -AutoSize
+
+      - name: Upload AccountGrabba DLL
+        uses: actions/upload-artifact@v6
+        with:
+          name: AccountGrabba-Android-ARM64-DLL
+          path: release/AccountGrabba.dll
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build diagnostics
+        uses: actions/upload-artifact@v6
+        with:
+          name: AccountGrabba-Android-Build-Diagnostics
+          path: |
+            ${{ env.ACCOUNTGRABBA_PROJECT_ROOT }}/AccountGrabbaPlugin.cs
+            ${{ env.ACCOUNTGRABBA_PROJECT_ROOT }}/AccountGrabba.Android.csproj
+            ${{ env.ACCOUNTGRABBA_PROJECT_ROOT }}/Directory.Build.props
+            ${{ env.ACCOUNTGRABBA_PROJECT_ROOT }}/global.json
+            release/BUILD-INFO.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Build summary
+        shell: pwsh
+        run: |
+          Write-Host ""
+          Write-Host "========================================"
+          Write-Host "ACCOUNTGRABBA BUILD COMPLETE"
+          Write-Host "========================================"
+          Write-Host ""
+          Write-Host "DLL:"
+          Write-Host $env:ACCOUNTGRABBA_DLL
+          Write-Host ""
+          Write-Host "Artifact:"
+          Write-Host "AccountGrabba-Android-ARM64-DLL"
+          Write-Host ""
+          Write-Host "The source patch verified that no"
+          Write-Host "AndroidJavaClass/AndroidJavaObject using"
+          Write-Host "declarations remained before compilation."
+          Write-Host ""
+
+This version specifically avoids the bad “replace only "using ("” approach from the previous workflow. It converts the complete declaration into a normal C# declaration and then fails before compilation if any Android Java "using" remains.
+
+I have not claimed the DLL is built successfully yet—the workflow itself needs to run to establish that.
